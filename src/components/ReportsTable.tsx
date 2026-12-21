@@ -96,6 +96,121 @@ import {
   collectUniqueColumnValuesWithCounts,
   type DynamicColumnFilterCondition,
 } from '../utils/tableFilterLogic';
+import {
+  filterReportsForExcel,
+  type ReportExcelFilters,
+  type ReportExportFilterMode,
+} from '../utils/reportExportFilters';
+
+interface ExportFilterPickerProps {
+  label: string;
+  values: string[];
+  selectedValues: string[];
+  onSelectedValuesChange: (values: string[]) => void;
+  mode: ReportExportFilterMode;
+  onModeChange: (mode: ReportExportFilterMode) => void;
+  search: string;
+  onSearchChange: (search: string) => void;
+  isEn: boolean;
+}
+
+const ExportFilterPicker: React.FC<ExportFilterPickerProps> = ({
+  label,
+  values,
+  selectedValues,
+  onSelectedValuesChange,
+  mode,
+  onModeChange,
+  search,
+  onSearchChange,
+  isEn,
+}) => {
+  const blankLabel = isEn ? '(blank)' : '(فارغ)';
+  const visibleValues = values.filter((value) =>
+    (value || blankLabel).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
+  );
+
+  const toggleValue = (value: string) => {
+    onSelectedValuesChange(
+      selectedValues.includes(value)
+        ? selectedValues.filter((item) => item !== value)
+        : [...selectedValues, value]
+    );
+  };
+
+  return (
+    <section className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-bold text-slate-900 dark:text-white">{label}</h3>
+        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+          {selectedValues.length}/{values.length} {isEn ? 'selected' : 'محدد'}
+        </span>
+      </div>
+      <div className="flex flex-col sm:flex-row gap-2">
+        <label className="flex-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+          {isEn ? 'Action for selected values' : 'الإجراء للقيم المحددة'}
+          <select
+            aria-label={`${label} ${isEn ? 'filter action' : 'إجراء المرشح'}`}
+            value={mode}
+            onChange={(event) => onModeChange(event.target.value as ReportExportFilterMode)}
+            className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-2 text-xs text-slate-800 dark:text-slate-100"
+          >
+            <option value="include">{isEn ? 'Include selected' : 'تضمين المحدد'}</option>
+            <option value="exclude">{isEn ? 'Exclude selected' : 'استبعاد المحدد'}</option>
+          </select>
+        </label>
+        <label className="flex-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+          {isEn ? 'Search values' : 'بحث في القيم'}
+          <input
+            type="search"
+            value={search}
+            onChange={(event) => onSearchChange(event.target.value)}
+            placeholder={isEn ? 'Search…' : 'ابحث…'}
+            className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-2 text-xs text-slate-800 dark:text-slate-100"
+          />
+        </label>
+      </div>
+      <div className="max-h-44 overflow-y-auto rounded-lg bg-slate-50/80 dark:bg-slate-950/50 p-2 space-y-1">
+        {visibleValues.length > 0 ? (
+          visibleValues.map((value) => (
+            <label
+              key={value || '__blank__'}
+              className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                checked={selectedValues.includes(value)}
+                onChange={() => toggleValue(value)}
+                className="accent-emerald-600"
+              />
+              <span className="break-words">{value || blankLabel}</span>
+            </label>
+          ))
+        ) : (
+          <p className="px-2 py-3 text-xs text-slate-500 dark:text-slate-400">
+            {isEn ? 'No matching values.' : 'لا توجد قيم مطابقة.'}
+          </p>
+        )}
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onSelectedValuesChange(Array.from(new Set([...selectedValues, ...visibleValues])))}
+          className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline"
+        >
+          {isEn ? 'Select shown' : 'تحديد المعروض'}
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelectedValuesChange([])}
+          className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:underline"
+        >
+          {isEn ? 'Clear' : 'مسح'}
+        </button>
+      </div>
+    </section>
+  );
+};
 
 const DEFAULT_COLUMN_EN_TITLES: Record<string, string> = {
   'م': '#',
@@ -126,6 +241,7 @@ export type ReportsSortOption =
 
 interface ReportsTableProps {
   reports: ReportRecord[];
+  allReportsForExport?: ReportRecord[];
   alertSettings: {
     alertsEnabled: boolean;
     maxDelayMinutesThreshold: number;
@@ -142,7 +258,7 @@ interface ReportsTableProps {
   onDelete: (record: ReportRecord) => void;
   onBulkDelete?: (records: ReportRecord[]) => void;
   onBulkExportExcel?: (records: ReportRecord[]) => void;
-  onExportExcel: () => void;
+  onExportExcel: (filters?: ReportExcelFilters) => void;
   onExportSummaryMonth: () => void;
   onImportExcel: (file: File) => void;
   onOpenWhatsAppImport?: () => void;
@@ -224,6 +340,7 @@ function parseRecordTimestamp(rec: ReportRecord): number {
 
 export const ReportsTable: React.FC<ReportsTableProps> = ({
   reports,
+  allReportsForExport,
   alertSettings,
   months,
   selectedMonth,
@@ -329,6 +446,33 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const [selectedFilterColKey, setSelectedFilterColKey] = useState<string>('');
   const [draftFilterValue, setDraftFilterValue] = useState<string>('');
   const [draftFilterOperator, setDraftFilterOperator] = useState<'contains' | 'equals'>('contains');
+  const [exportFilterModalOpen, setExportFilterModalOpen] = useState(false);
+  const [exportReportTypeValues, setExportReportTypeValues] = useState<string[]>([]);
+  const [exportReportIssueValues, setExportReportIssueValues] = useState<string[]>([]);
+  const [exportReportTypeMode, setExportReportTypeMode] = useState<ReportExportFilterMode>('include');
+  const [exportReportIssueMode, setExportReportIssueMode] = useState<ReportExportFilterMode>('include');
+  const [exportReportTypeSearch, setExportReportTypeSearch] = useState('');
+  const [exportReportIssueSearch, setExportReportIssueSearch] = useState('');
+
+  const exportFilterRecords = allReportsForExport ?? reports;
+  const exportReportTypeOptions = useMemo(
+    () => Array.from(new Set(exportFilterRecords.map((record) => record.reportType?.trim() || '')))
+      .sort((a, b) => a.localeCompare(b, isEn ? 'en' : 'ar')),
+    [exportFilterRecords, isEn]
+  );
+  const exportReportIssueOptions = useMemo(
+    () => Array.from(new Set(exportFilterRecords.map((record) => record.reportIssue?.trim() || '')))
+      .sort((a, b) => a.localeCompare(b, isEn ? 'en' : 'ar')),
+    [exportFilterRecords, isEn]
+  );
+  const activeExportFilters: ReportExcelFilters = {
+    reportType: { mode: exportReportTypeMode, values: exportReportTypeValues },
+    reportIssue: { mode: exportReportIssueMode, values: exportReportIssueValues },
+  };
+  const exportFilterPreviewCount = useMemo(
+    () => filterReportsForExcel(exportFilterRecords, activeExportFilters).length,
+    [exportFilterRecords, exportReportTypeMode, exportReportTypeValues, exportReportIssueMode, exportReportIssueValues]
+  );
 
   // Contractor Multi-Select state
   const [contractorDropdownOpen, setContractorDropdownOpen] = useState(false);
@@ -956,7 +1100,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
 
   const handleBulkCsvExport = () => {
     if (selectedRecords.length === 0) return;
-    const blob = createSelectedReportsCsvBlob(selectedRecords, customColumns);
+    const blob = createSelectedReportsCsvBlob(selectedRecords, customColumns, isEn);
     const filename = `${tplLabels.csvFilenameBase}_${new Date().toISOString().slice(0, 10)}.csv`;
     triggerDownloadFromBlob(blob, filename);
     onNotify?.(
@@ -1091,7 +1235,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                   className="inline-flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-500/15 px-3 py-1.5 min-h-[36px] text-xs font-bold text-sky-900 dark:text-sky-100"
                 >
                   <Droplets className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-                  <span>TOTAL:</span>
+                  <span>{isEn ? 'Total:' : 'الإجمالي:'}</span>
                   <span className="font-mono-num text-sm">{flowmeterCarryResult.totalQuantity}</span>
                   {flowmeterCarryResult.negativeWarningsCount > 0 && (
                     <span className="rounded bg-rose-600 text-white px-1.5 py-0.5 text-[10px]">
@@ -1333,7 +1477,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               type="button"
               data-testid="export-excel-btn"
               data-action="export-excel"
-              onClick={onExportExcel}
+              onClick={() => onExportExcel()}
               className="w-full sm:w-auto min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white transition-colors text-center"
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -1357,6 +1501,17 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                   : exportMode === 'by_year'
                   ? 'تصدير سنة بسنة (.xlsx)'
                   : 'تصدير الكل (.xlsx)'}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="export-excel-with-filters-btn"
+              onClick={() => setExportFilterModalOpen(true)}
+              className="w-full sm:w-auto min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-700/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/20 transition-colors"
+            >
+              <Filter className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {isEn ? 'Export with filters' : 'تصدير بمرشحات'}
               </span>
             </button>
           </div>
@@ -3528,6 +3683,119 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                 {isEn ? 'Confirm Delete' : 'تأكيد الحذف'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {exportFilterModalOpen && (
+        <div
+          data-testid="export-filter-modal-backdrop"
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-3 sm:p-5"
+          onClick={() => setExportFilterModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="export-filter-modal-title"
+            data-testid="export-filter-modal"
+            className="w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-2xl glass-surface p-4 sm:p-5 space-y-4"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setExportFilterModalOpen(false);
+            }}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="export-filter-modal-title" className="text-base font-bold text-slate-900 dark:text-white">
+                  {isEn ? 'Filter Excel export' : 'مرشحات تصدير Excel'}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  {isEn
+                    ? 'Choose values to include or exclude for each column. Leaving a selection empty does not filter that column.'
+                    : 'اختر القيم التي تريد تضمينها أو استبعادها في كل عمود. ترك الاختيار فارغًا يعني عدم تطبيق مرشح على ذلك العمود.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={isEn ? 'Close export filters' : 'إغلاق مرشحات التصدير'}
+                onClick={() => setExportFilterModalOpen(false)}
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <ExportFilterPicker
+                label={isEn ? 'Report type' : 'نوع البلاغ'}
+                values={exportReportTypeOptions}
+                selectedValues={exportReportTypeValues}
+                onSelectedValuesChange={setExportReportTypeValues}
+                mode={exportReportTypeMode}
+                onModeChange={setExportReportTypeMode}
+                search={exportReportTypeSearch}
+                onSearchChange={setExportReportTypeSearch}
+                isEn={isEn}
+              />
+              <ExportFilterPicker
+                label={isEn ? 'Report issue' : 'مشكلة البلاغ'}
+                values={exportReportIssueOptions}
+                selectedValues={exportReportIssueValues}
+                onSelectedValuesChange={setExportReportIssueValues}
+                mode={exportReportIssueMode}
+                onModeChange={setExportReportIssueMode}
+                search={exportReportIssueSearch}
+                onSearchChange={setExportReportIssueSearch}
+                isEn={isEn}
+              />
+            </div>
+
+            <div className="flex flex-col gap-3 border-t border-slate-200 dark:border-slate-700 pt-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-xs text-slate-600 dark:text-slate-300">
+                {isEn ? 'Matching records: ' : 'السجلات المطابقة: '}
+                <strong className="font-mono-num text-slate-900 dark:text-white">
+                  {exportFilterPreviewCount}
+                </strong>
+                {' / '}
+                <span className="font-mono-num">{exportFilterRecords.length}</span>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid="export-filter-reset-btn"
+                  onClick={() => {
+                    setExportReportTypeValues([]);
+                    setExportReportIssueValues([]);
+                    setExportReportTypeMode('include');
+                    setExportReportIssueMode('include');
+                    setExportReportTypeSearch('');
+                    setExportReportIssueSearch('');
+                  }}
+                  className="rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+                >
+                  {isEn ? 'Clear filters' : 'مسح المرشحات'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExportFilterModalOpen(false)}
+                  className="rounded-xl border border-slate-300 dark:border-slate-600 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  {isEn ? 'Cancel' : 'إلغاء'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-filtered-excel-export-btn"
+                  disabled={exportFilterPreviewCount === 0}
+                  onClick={() => {
+                    onExportExcel(activeExportFilters);
+                    setExportFilterModalOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                  {isEn ? 'Export matching records' : 'تصدير السجلات المطابقة'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

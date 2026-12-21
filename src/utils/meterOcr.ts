@@ -1,14 +1,14 @@
 /**
- * Local OCR for the meter number printed next to/under the barcode
+ * OCR for the meter number printed next to/under the barcode
  * (Youssef 2026-12-18, three meter models):
  *  - SEN01: segmented number under the barcode, often upside down
  *    ("8 SEN01 1085 0003" -> 10850003). SEN01 numbers start with
  *    "10" — a reading of the upside-down strip can come out reversed
  *    (5801...), so direction is validated against that rule.
  *  - HYDRUS/DIEHL: vertical number beside the barcode ("8857 9563").
- *  - QC PASSED sticker: number under the barcode ("99014879").
- * Verified on his three sample photos: barcode decoding alone read
- * 0/3, OCR with model-shaped crops/rotations read 3/3.
+ *  - WADDAD 280W-R (round casing): the 8-digit serial may be on the
+ *    barcode/QC PASSED sticker ("9825 0649"); never treat the model
+ *    text as part of the serial.
  *
  * 2026-12-18 field batch: 55 photos, 34 unread. Attempts were
  * widened a lot (more strips/quadrants around the barcode area,
@@ -18,10 +18,9 @@
  * tiered and stop at the first confident reading, so clear photos
  * still cost one pass and only stubborn ones pay for the variants.
  *
- * Everything runs on-device with Tesseract.js (open source). The
- * worker/core/language files are self-hosted under ./ocr/ and loaded
- * lazily only when a photo actually needs OCR — never at app start,
- * no API key, no cloud AI.
+ * Local OCR and the existing server vision tier run concurrently. Their
+ * readings are compared; a disagreement is shown for confirmation and
+ * is never resolved by silently preferring either source. Keys remain server-side.
  */
 
 import { normalizeMeterNumber } from './meterBarcode';
@@ -81,6 +80,30 @@ function plausibleMeterValue(value: string): boolean {
   return true;
 }
 
+/** Remove GPS text before looking for eight-digit meter candidates.
+ * Photo stamps commonly contain signed coordinates; OCR may drop the
+ * decimal marks and turn `+27.083107+41.814192` into two convincing
+ * eight-digit runs. Keep any unrelated text on the same OCR line. */
+function withoutGpsText(text: string): string {
+  if (!extractGpsFromOcrText(text)) return text;
+  let remaining = text
+    // Signed/unsigned decimal GPS pairs, including an explicit `+`.
+    .replace(/[+-]?\d{1,3}[.,]\d{4,7}\s*[,; ]\s*[+-]?\d{1,3}[.,]\d{4,7}/g, ' ')
+    // Hemisphere stamps, e.g. 27,1327N 41,1424E.
+    .replace(/\d{1,2}[.,]\d{3,7}\s*[NS]\D{0,4}\d{1,3}[.,]\d{3,7}\s*[EW]/g, ' ')
+    // Punctuation-loss form, e.g. +27083107+41814192. Whitespace
+    // handles OCR boxes that were split across line breaks.
+    .replace(/[+-]\s*\d{2}\s*\d{4,7}\s*[+-]\s*\d{2}\s*\d{4,7}/g, ' ');
+  // DMS stamps and any future coordinate form not covered above: only
+  // discard the line(s) carrying a recognized GPS representation.
+  if (remaining === text) {
+    remaining = text.split(/\r?\n/).map((line) =>
+      extractGpsFromOcrText(line) || /[°º].*[NSEW]/i.test(line) ? '' : line
+    ).join('\n');
+  }
+  return remaining;
+}
+
 /**
  * Extract plausible meter numbers from raw OCR text, best first.
  * Accepts segmented groups ("1085 0003", "8857 9563", "108 500 03",
@@ -92,7 +115,7 @@ export function extractMeterCandidatesFromOcrText(
   text: string | null | undefined
 ): MeterOcrCandidate[] {
   if (!text) return [];
-  const clean = String(text).toUpperCase();
+  const clean = withoutGpsText(String(text)).toUpperCase();
   const byValue = new Map<string, number>();
   const push = (digits: string, score: number) => {
     if (digits.replace(/\D/g, '').length !== 8) return; // exactly 8 digits
@@ -105,7 +128,7 @@ export function extractMeterCandidatesFromOcrText(
   // may precede it: "8 SEN01 1085 0003"). SEN01 numbers start with
   // "10"; if the strip was read upside down the segments can come
   // out reversed, so validate direction before accepting.
-  const sen = clean.match(/SEN\s*0?1\D{0,3}(\d{4})\D{0,3}(\d{4})/);
+  const sen = clean.match(/SEN\s*[OQ0]?\s*1\D{0,5}(\d{4})\D{0,5}(\d{4})/);
   if (sen) {
     const forward = sen[1] + sen[2];
     const reversed = forward.split('').reverse().join('');
@@ -234,7 +257,11 @@ async function getWorker(): Promise<OcrWorker> {
       throw new Error(engineError || 'OCR engine unavailable');
     }
     workerPromise = (async () => {
-      const { createWorker } = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js' as any);
+      const tesseract = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js' as any);
+      // The browser ESM bundle currently exposes only a default export;
+      // tolerate a named export too for self-hosted builds.
+      const createWorker = tesseract.createWorker ?? tesseract.default?.createWorker;
+      if (typeof createWorker !== 'function') throw new Error('Tesseract createWorker unavailable');
       const bases: string[] = [];
       try { bases.push(new URL('ocr/', document.baseURI).href); } catch { /* ignore */ }
       try {
@@ -325,6 +352,10 @@ const OCR_ATTEMPTS: OcrAttempt[] = [
   // barcode itself reads far better than a wide one.
   { crop: { x: 0.12, y: 0.58, w: 0.12, h: 0.36 }, rotateDeg: 90, scale: 3, threshold: null, channel: 'g', psm: '7' },
   { crop: { x: 0.12, y: 0.58, w: 0.12, h: 0.36 }, rotateDeg: 90, scale: 3, threshold: null, dilate: true, psm: '7' },
+  // Wider, shifted SEN01 strip validated during the 2026-12-21 local
+  // photo calibration; the label position varies across enclosures.
+  { crop: { x: 0.13, y: 0.40, w: 0.22, h: 0.32 }, rotateDeg: 90, scale: 3, threshold: null, psm: '7' },
+  { crop: { x: 0.13, y: 0.40, w: 0.22, h: 0.32 }, rotateDeg: 270, scale: 3, threshold: null, psm: '7' },
   { crop: { x: 0.76, y: 0.58, w: 0.12, h: 0.36 }, rotateDeg: 270, scale: 3, threshold: null, channel: 'g', psm: '7' },
   { crop: { x: 0.12, y: 0.06, w: 0.12, h: 0.36 }, rotateDeg: 90, scale: 3, threshold: null, psm: '7' },
   { crop: { x: 0.76, y: 0.06, w: 0.12, h: 0.36 }, rotateDeg: 270, scale: 3, threshold: null, psm: '7' },
@@ -528,6 +559,12 @@ export interface MeterOcrResult {
   /** GPS coordinates stamped on the photo, when read. Proposal only:
    * never applied without Youssef's explicit confirmation. */
   gps?: { lat: number; lng: number; corrected?: boolean } | null;
+  /** Visible source comparison; conflicting values are never auto-picked. */
+  comparison?: {
+    localCandidates: string[];
+    cloudCandidate: string | null;
+    outcome: 'agree' | 'conflict' | 'local-ambiguous' | 'local-only' | 'cloud-only' | 'unreadable';
+  };
 }
 
 /**
@@ -540,8 +577,53 @@ export function extractGpsFromOcrText(
   text: string | null | undefined
 ): { lat: number; lng: number; corrected?: boolean } | null {
   if (!text) return null;
-  const clean = String(text).toUpperCase().replace(/[OQ]/g, '0');
+  const clean = String(text)
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/[٫]/g, '.')
+    .replace(/[،]/g, ',')
+    .toUpperCase()
+    .replace(/[OQ]/g, '0');
   const num = (raw: string) => Number(raw.replace(',', '.'));
+  // DMS stamps such as 27° 8' 47.281" N, 41° 7' 40.429" E.
+  // Parse by hemisphere rather than assuming latitude is printed first.
+  const dms = [...clean.matchAll(/(\d{1,3})\s*[°º]\s*(\d{1,2})\s*['′’`]\s*(\d{1,2}(?:[.,]\d+)?)\s*(?:["″”])?\s*([NSEW])/g)];
+  let dmsLat: number | null = null;
+  let dmsLng: number | null = null;
+  for (const match of dms) {
+    const degrees = Number(match[1]);
+    const minutes = Number(match[2]);
+    const seconds = num(match[3]);
+    if (minutes >= 60 || seconds >= 60) continue;
+    let decimal = degrees + minutes / 60 + seconds / 3600;
+    if (match[4] === 'S' || match[4] === 'W') decimal = -decimal;
+    if (match[4] === 'N' || match[4] === 'S') dmsLat = decimal;
+    else dmsLng = decimal;
+  }
+  if (
+    dmsLat !== null && dmsLng !== null &&
+    Math.abs(dmsLat) <= 90 && Math.abs(dmsLng) <= 180 &&
+    dmsLat !== 0 && dmsLng !== 0
+  ) {
+    const n = normalizeSaudiCoords(dmsLat, dmsLng);
+    return { lat: n.lat, lng: n.lng, ...(n.corrected ? { corrected: true } : {}) };
+  }
+  // Some OCR passes lose both decimal points and commas but preserve
+  // the signs: +27083107+41814192 means +27.083107,+41.814192.
+  // Two degree digits are appropriate for the Saudi GPS stamps handled
+  // here; require a plausible Saudi pair to avoid treating arbitrary
+  // signed serials as coordinates.
+  const compact = clean.match(/([+-])\s*(\d{2})\s*(\d{4,7})\s*([+-])\s*(\d{2})\s*(\d{4,7})/);
+  if (compact) {
+    const signed = (sign: string, degrees: string, fraction: string) =>
+      (sign === '-' ? -1 : 1) * Number(`${degrees}.${fraction}`);
+    const rawLat = signed(compact[1], compact[2], compact[3]);
+    const rawLng = signed(compact[4], compact[5], compact[6]);
+    const n = normalizeSaudiCoords(rawLat, rawLng);
+    if (n.insideSaudi) {
+      return { lat: n.lat, lng: n.lng, ...(n.corrected ? { corrected: true } : {}) };
+    }
+  }
   // Hemisphere form: 27,1327N 41,1424E (also S/W with sign flip).
   const hemi = clean.match(
     /(\d{1,2}[.,]\d{3,7})\s*([NS])\D{0,4}(\d{1,3}[.,]\d{3,7})\s*([EW])/
@@ -557,7 +639,7 @@ export function extractGpsFromOcrText(
   }
   // Plain decimal pair: 27.1327, 41.1424 — require 4+ decimals so
   // readings/times never qualify, and lat/lng plausible for land.
-  const pair = clean.match(/(-?\d{1,2}\.\d{4,7})\s*[,; ]\s*(-?\d{1,3}\.\d{4,7})/);
+  const pair = clean.match(/([+-]?\d{1,2}\.\d{4,7})\s*[,; ]\s*([+-]?\d{1,3}\.\d{4,7})/);
   if (pair) {
     const lat = Number(pair[1]); const lng = Number(pair[2]);
     if (Math.abs(lat) > 0.5 && Math.abs(lat) <= 90 && Math.abs(lng) > 0.5 && Math.abs(lng) <= 180) {
@@ -619,6 +701,12 @@ async function paddleMeterPass(bitmap: ImageBitmap): Promise<MeterOcrResult | nu
     { crop: null, rot: 0, scale: 1 },
     // الصورة الصعبة تتحسّن بنفسها وتتقرأ تاني قبل أي سؤال ليوسف
     { crop: null, rot: 0, scale: 1, enhance: true },
+    // Shifted/wider SEN01 label strip: empirically recovered a serial
+    // missed by the original narrow, fixed-position crops.
+    { crop: { x: 0.13, y: 0.40, w: 0.22, h: 0.32 }, rot: 90, scale: 3 },
+    { crop: { x: 0.13, y: 0.40, w: 0.22, h: 0.32 }, rot: 90, scale: 3, enhance: true },
+    { crop: { x: 0.13, y: 0.40, w: 0.22, h: 0.32 }, rot: 270, scale: 3 },
+    { crop: { x: 0.08, y: 0.40, w: 0.30, h: 0.36 }, rot: 90, scale: 3, enhance: true },
     { crop: { x: 0.45, y: 0.15, w: 0.5, h: 0.6 }, rot: 90, scale: 2 },
     { crop: { x: 0.45, y: 0.15, w: 0.5, h: 0.6 }, rot: 90, scale: 2, enhance: true },
     { crop: { x: 0, y: 0.6, w: 1, h: 0.4 }, rot: 180, scale: 2 },
@@ -689,7 +777,7 @@ const PLAUSIBLE_SCORE = 72;
 /** Per-photo ceiling so one stubborn photo cannot stall a batch. */
 const PHOTO_TIME_BUDGET_MS = 45_000;
 
-export async function readMeterPhotoByOcr(file: File | Blob): Promise<MeterOcrResult> {
+async function readMeterPhotoLocally(file: File | Blob): Promise<MeterOcrResult> {
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file);
@@ -697,6 +785,7 @@ export async function readMeterPhotoByOcr(file: File | Blob): Promise<MeterOcrRe
     return { number: '', hasMeterSignal: false };
   }
   let signalText = '';
+  let paddleCandidates: string[] = [];
   const votes = new Map<string, { count: number; best: number }>();
   const started = Date.now();
   try {
@@ -704,27 +793,13 @@ export async function readMeterPhotoByOcr(file: File | Blob): Promise<MeterOcrRe
     // remain the fallback when Paddle is unavailable or unsure.
     const paddle = await paddleMeterPass(bitmap).catch(() => null);
     if (paddle?.number) return paddle;
-    if (paddle?.candidates?.length) {
-      // Local tiers disagree on a digit: server Gemini settles it
-      // fast instead of burning the full Tesseract ladder. A clear
-      // Gemini read matching a local candidate is accepted; a
-      // contradicting one leads the candidate list for confirmation.
-      const gemini = await readMeterWithGemini(file).catch(() => null);
-      if (gemini?.meterNumber && gemini.isClear && gemini.confidence >= 0.8) {
-        const gps =
-          paddle.gps ??
-          (gemini.latitude != null && gemini.longitude != null
-            ? { lat: gemini.latitude, lng: gemini.longitude }
-            : undefined);
-        if (paddle.candidates.includes(gemini.meterNumber)) {
-          return { number: gemini.meterNumber, hasMeterSignal: true, gps };
-        }
-        return {
-          number: '', hasMeterSignal: true, gps,
-          candidates: [gemini.meterNumber, ...paddle.candidates],
-        };
-      }
-    }
+    paddleCandidates = paddle?.candidates ?? [];
+    const confidentLocalResult = (value: string, gps?: MeterOcrResult['gps']): MeterOcrResult => {
+      const candidates = [...new Set([value, ...paddleCandidates])];
+      return candidates.length > 1
+        ? { number: '', hasMeterSignal: true, gps, candidates }
+        : { number: value, hasMeterSignal: true, gps };
+    };
     const worker = await getWorker();
     let lastParams = '';
     for (let idx = 0; idx < OCR_ATTEMPTS.length; idx++) {
@@ -759,10 +834,10 @@ export async function readMeterPhotoByOcr(file: File | Blob): Promise<MeterOcrRe
           // Confident single reading, or the same plausible reading
           // seen twice from different variants: accept immediately.
           if (cand.score >= CONFIDENT_SCORE) {
-            return { number: cand.value, hasMeterSignal: true, gps: extractGpsFromOcrText(signalText) };
+            return confidentLocalResult(cand.value, extractGpsFromOcrText(signalText));
           }
           if (cand.score >= PLAUSIBLE_SCORE && v.count >= 2) {
-            return { number: cand.value, hasMeterSignal: true, gps: extractGpsFromOcrText(signalText) };
+            return confidentLocalResult(cand.value, extractGpsFromOcrText(signalText));
           }
         }
       } catch { /* next variant */ }
@@ -795,58 +870,101 @@ export async function readMeterPhotoByOcr(file: File | Blob): Promise<MeterOcrRe
       if (rival) {
         return {
           number: '', hasMeterSignal: true, gps,
-          candidates: ranked.slice(0, 4).map((r) => r.value),
+          candidates: [...new Set([...ranked.slice(0, 4).map((r) => r.value), ...paddleCandidates])],
         };
       }
-      return { number: best.value, hasMeterSignal: true, gps };
+      return confidentLocalResult(best.value, gps);
     }
     const digits = signalText.replace(/\D/g, '').length;
     const keywords = /SEN|HYDRUS|DIEHL|TAWM|QC|PASSED|METER/i.test(signalText);
-    const candidates = ranked.slice(0, 4).map((r) => r.value);
-    // Server Gemini tier (key in server secrets only): a clear
-    // 8-digit read that does not contradict local candidates is
-    // accepted; a contradicting read becomes the top candidate for
-    // Youssef to confirm — never silently registered over a rival.
-    const gemini = await readMeterWithGemini(file).catch(() => null);
-    const geminiGps =
-      gemini?.latitude != null && gemini?.longitude != null
-        ? { lat: gemini.latitude, lng: gemini.longitude }
-        : null;
-    if (gemini?.meterNumber && gemini.isClear && gemini.confidence >= 0.8) {
-      if (candidates.length === 0 || candidates.includes(gemini.meterNumber)) {
-        return { number: gemini.meterNumber, hasMeterSignal: true, gps: gps ?? geminiGps ?? undefined };
-      }
-      candidates.unshift(gemini.meterNumber);
-    } else if (gemini?.meterNumber && !candidates.includes(gemini.meterNumber)) {
-      candidates.unshift(gemini.meterNumber);
-    }
+    const candidates = [...new Set([...ranked.slice(0, 4).map((r) => r.value), ...paddleCandidates])];
     // Last resort: light on-device vision model. Its answer is a
     // candidate for Youssef to confirm, never auto-registered —
     // a VLM can hallucinate a plausible digit.
     const vlm = await vlmReadPhoto(file, 'meter').catch(() => null);
     if (vlm && !candidates.includes(vlm)) candidates.unshift(vlm);
-    return { number: '', hasMeterSignal: keywords || digits >= 8 || votes.size > 0 || Boolean(vlm) || candidates.length > 0, gps: gps ?? geminiGps ?? undefined, candidates };
+    return { number: '', hasMeterSignal: keywords || digits >= 8 || votes.size > 0 || Boolean(vlm) || candidates.length > 0, gps, candidates };
   } catch {
-    const gemini = await readMeterWithGemini(file).catch(() => null);
-    if (gemini?.meterNumber && gemini.isClear && gemini.confidence >= 0.8) {
-      return {
-        number: gemini.meterNumber,
-        hasMeterSignal: true,
-        gps:
-          gemini.latitude != null && gemini.longitude != null
-            ? { lat: gemini.latitude, lng: gemini.longitude }
-            : undefined,
-      };
-    }
     const vlm = await vlmReadPhoto(file, 'meter').catch(() => null);
-    const cands = [gemini?.meterNumber, vlm].filter(Boolean) as string[];
+    const cands = [...new Set([...paddleCandidates, ...votes.keys(), ...(vlm ? [vlm] : [])])];
     return cands.length
-      ? { number: '', hasMeterSignal: true, candidates: [...new Set(cands)] }
+      ? { number: '', hasMeterSignal: true, candidates: cands, gps: extractGpsFromOcrText(signalText) }
       : { number: '', hasMeterSignal: false };
   } finally {
     bitmap.close?.();
     releaseMeterOcrWorker();
   }
+}
+
+/**
+ * Compare independent local and cloud readings. Local high-confidence
+ * results and clear cloud-only results retain the existing fallback
+ * behavior; any conflicting value is returned only as a candidate.
+ */
+export function reconcileMeterOcrSources(
+  local: MeterOcrResult | null,
+  cloud: Awaited<ReturnType<typeof readMeterWithGemini>>,
+): MeterOcrResult {
+  const validMeter = (value: unknown): value is string => /^\d{8}$/.test(String(value ?? ''));
+  const localCandidates = [...new Set([
+    ...(local?.number && validMeter(local.number) ? [local.number] : []),
+    ...(local?.candidates ?? []).filter(validMeter),
+  ])];
+  const cloudCandidate = cloud?.meterNumber && validMeter(cloud.meterNumber) ? cloud.meterNumber : null;
+  const values = [...new Set([...localCandidates, ...(cloudCandidate ? [cloudCandidate] : [])])];
+  const localHasValue = localCandidates.length > 0;
+  const cloudHasValue = Boolean(cloudCandidate);
+  const outcome: NonNullable<MeterOcrResult['comparison']>['outcome'] =
+    values.length > 1 ? (cloudHasValue ? 'conflict' : 'local-ambiguous')
+      : localHasValue && cloudHasValue ? 'agree'
+        : localCandidates.length > 1 ? 'local-ambiguous'
+          : localHasValue ? 'local-only'
+            : cloudHasValue ? 'cloud-only' : 'unreadable';
+
+  const cloudIsClear = Boolean(cloudCandidate && cloud?.isClear && cloud.confidence >= 0.8);
+  let number = '';
+  if (values.length === 1) {
+    const value = values[0];
+    if (local?.number === value) number = value;
+    else if (cloudCandidate === value && cloudIsClear && (localCandidates.length === 0 || localCandidates.length === 1)) number = value;
+  }
+  const gps = local?.gps ?? (cloud?.latitude != null && cloud.longitude != null
+    ? { lat: cloud.latitude, lng: cloud.longitude }
+    : undefined);
+  return {
+    number,
+    hasMeterSignal: Boolean(local?.hasMeterSignal || localHasValue || cloudHasValue),
+    ...(gps ? { gps } : {}),
+    ...(!number && values.length ? { candidates: values } : {}),
+    comparison: { localCandidates, cloudCandidate, outcome },
+  };
+}
+
+type LocalMeterReader = (file: File | Blob) => Promise<MeterOcrResult | null>;
+type CloudMeterReader = typeof readMeterWithGemini;
+
+/** Local OCR is the default; cloud comparison is opt-in per photo. */
+export async function runMeterOcrComparators(
+  file: File | Blob,
+  localReader: LocalMeterReader = readMeterPhotoLocally,
+  cloudReader: CloudMeterReader | null = null,
+): Promise<MeterOcrResult> {
+  const localPromise = Promise.resolve().then(() => localReader(file)).catch(() => null);
+  const cloudPromise = cloudReader
+    ? Promise.resolve().then(() => cloudReader(file)).catch(() => null)
+    : Promise.resolve(null);
+  const [local, cloud] = await Promise.all([localPromise, cloudPromise]);
+  return reconcileMeterOcrSources(local, cloud);
+}
+
+export async function readMeterPhotoByOcr(
+  file: File | Blob,
+  options: { allowCloud?: boolean } = {},
+): Promise<MeterOcrResult> {
+  const cloudReader = options.allowCloud
+    ? (photo: File | Blob) => readMeterWithGemini(photo, { approved: true })
+    : null;
+  return runMeterOcrComparators(file, readMeterPhotoLocally, cloudReader);
 }
 
 /** Back-compat wrapper returning only the number. */

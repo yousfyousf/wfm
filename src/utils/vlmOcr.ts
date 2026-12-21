@@ -13,7 +13,8 @@
  *    (exact 8 digits / plausible total / Saudi GPS) and surfaced
  *    as a candidate or an editable pre-fill, never silently filed.
  *  - Qwen2.5-VL-3B: ~2.9GB download — rejected, astronomical.
- *  - PaddleOCR remains primary: measured 138/139 on his batch.
+ *  - PaddleOCR remains primary; real-image accuracy must be validated
+ *    independently for each supported meter family.
  *
  * The prompt is the light "training": it tells the model exactly
  * what to take from the photo and where it goes, with his real
@@ -35,9 +36,10 @@ export const VLM_PROMPTS: Record<VlmTask, string> = {
     'Answer with ONLY the 8 digits, no spaces, nothing else. If unreadable answer NONE.',
   flowmeter:
     'This is a flowmeter display photo (ModMAG, Siemens SITRANS, ABB, green LCD, ' +
-    'or a mechanical counter marked x10). Read the CUMULATIVE total volume in m3 ' +
+    'or a mechanical counter such as R100HV). Read the CUMULATIVE total volume in m3 ' +
     '(e.g. 0012937), NOT the instantaneous flow rate in m3/h, NOT dates, times, ' +
-    'GPS coordinates or model codes. If the counter is marked x10, multiply by 10. ' +
+    'GPS coordinates or model codes. Apply x10 only when the x10 marking on the meter face ' +
+    'is clearly visible, regardless of the model; never infer x10 from the model name alone. ' +
     'Answer with ONLY the total number, nothing else. If unreadable answer NONE.',
   gps:
     'This photo may have a GPS stamp in a corner (latitude N, longitude E, ' +
@@ -75,6 +77,23 @@ export function vlmOcrError(): string {
 let modelPromise: Promise<{ processor: any; model: any; RawImage: any }> | null = null;
 let failedAt = 0;
 
+/** Avoid downloading/loading a GPU model when device capacity is uncertain. */
+export function shouldRunLocalVlm(params: {
+  hasWebGpu: boolean;
+  lowSpecMode: boolean;
+  memoryGb?: number;
+  cores?: number;
+}): boolean {
+  return Boolean(
+    params.hasWebGpu &&
+    !params.lowSpecMode &&
+    Number.isFinite(params.memoryGb) &&
+    (params.memoryGb ?? 0) >= 8 &&
+    Number.isFinite(params.cores) &&
+    (params.cores ?? 0) >= 4
+  );
+}
+
 async function loadModel() {
   if (!modelPromise) {
     if (Date.now() - failedAt < 5 * 60_000) throw new Error(vlmError || 'VLM unavailable');
@@ -108,6 +127,20 @@ async function loadModel() {
  * unreadable / failed validation). Never throws.
  */
 export async function vlmReadPhoto(file: File | Blob, task: VlmTask): Promise<string | null> {
+  const nav = typeof navigator === 'undefined'
+    ? undefined
+    : navigator as Navigator & { gpu?: unknown; deviceMemory?: number };
+  const lowSpecMode = typeof document !== 'undefined' &&
+    document.documentElement.classList.contains('low-spec-mode');
+  if (!shouldRunLocalVlm({
+    hasWebGpu: Boolean(nav?.gpu),
+    lowSpecMode,
+    memoryGb: nav?.deviceMemory,
+    cores: nav?.hardwareConcurrency,
+  })) {
+    vlmError = 'نموذج الرؤية المحلي غير مفعّل لأن قدرات الجهاز غير كافية أو غير معروفة';
+    return null;
+  }
   try {
     const { processor, model, RawImage } = await loadModel();
     const url = URL.createObjectURL(await enhanceImageFile(file));

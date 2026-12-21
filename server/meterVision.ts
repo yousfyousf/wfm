@@ -38,7 +38,7 @@ export interface ExtractMeterResult {
 
 export const METER_OCR_SYSTEM_INSTRUCTION = `أنت خبير قراءة عدادات مياه منزلية من الصور بدقة صارمة دون تخمين.
 المطلوب من الصورة شيئان فقط:
-1. رقم العداد: 8 أرقام بالضبط مطبوعة بجوار الباركود أو أسفله على ملصق/جسم العداد (موديلات مثل SEN01 وHYDRUS/DIEHL وملصق QC PASSED). قد يكون الرقم مقسوماً (مثال: 1078 5052) أو عمودياً بجانب باركود عمودي — اجمعه بترتيب القراءة الصحيح من اليسار لليمين ولا تعكسه أبداً. أرقام SEN01 تبدأ غالباً بـ 10 أو 31 أو 98. تجاهل أرقام التاريخ والوقت والإحداثيات وأي أرقام أخرى على الصورة.
+1. رقم العداد: 8 أرقام بالضبط مطبوعة بجوار الباركود أو أسفله على ملصق/جسم العداد (موديلات مثل SEN01 وHYDRUS/DIEHL وWADDAD 280W-R ذي الجسم الدائري وملصق QC PASSED). قد يكون الرقم مقسوماً (مثال: 1078 5052) أو عمودياً بجانب باركود عمودي — اجمعه بترتيب القراءة الصحيح من اليسار لليمين ولا تعكسه أبداً. تجاهل رقم الموديل 280W-R والبادئة SEN01 وأرقام التاريخ والوقت والإحداثيات وأي أرقام أخرى على الصورة. احتفظ بالأصفار الحقيقية في الرقم التسلسلي.
 2. إحداثيات GPS المختومة على الصورة في أي ركن (خط عرض وخط طول داخل المملكة العربية السعودية: العرض بين 16 و32.5 والطول بين 34.5 و55.7) إن وجدت.
 قاعدة صارمة: إذا لم تكن الأرقام الثمانية واضحة تماماً فلا تخمّن — ضع meterNumber = null وisClear = false واشرح السبب بالعربية في warningAr.`;
 
@@ -78,7 +78,7 @@ export function parseMeterVisionJson(rawText: string): MeterVisionExtraction {
 export async function extractMeterFromImageServer(params: {
   imageDataUrl: unknown;
   getGeminiKey?: () => string;
-  getAiVisionKeys?: () => AiVisionKeyEntry[];
+  getAiVisionKeys?: () => AiVisionKeyEntry[] | Promise<AiVisionKeyEntry[]>;
   createAiClient?: (apiKey: string) => {
     models: {
       generateContent: (args: Record<string, unknown>) => Promise<{ text?: string }>;
@@ -90,9 +90,9 @@ export async function extractMeterFromImageServer(params: {
   if (!parsedImg.ok) {
     return { ok: false, statusCode: 400, errorCode: 'INVALID_IMAGE', error: parsedImg.error };
   }
-  const providers: AiVisionKeyEntry[] =
-    params.getAiVisionKeys?.() ??
-    (() => {
+  const providers: AiVisionKeyEntry[] = params.getAiVisionKeys
+    ? await params.getAiVisionKeys()
+    : (() => {
       const k = (params.getGeminiKey ?? (() => (process.env.GEMINI_API_KEY || '').trim()))();
       return k ? [{ id: 'gemini-single', provider: 'gemini' as const, apiKey: k }] : [];
     })();

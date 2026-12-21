@@ -48,6 +48,38 @@ test('parseFlowmeterVisionJson normalizes valid readings and strictly refuses un
   assert.match(unclearResult.warningAr, /الطين/);
 });
 
+test('parseFlowmeterVisionJson follows clear x10 face markings across model variants', () => {
+  for (const meterType of ['R100HV', 'Mechanical Model B', 'غير محدد']) {
+    const accepted = parseFlowmeterVisionJson(JSON.stringify({
+      reading: 45210,
+      rawDisplayText: '4521.0 x10',
+      meterType,
+      multiplierApplied: 'x10',
+      isClear: true,
+      confidence: 0.92,
+    }));
+    assert.equal(accepted.isClear, true, meterType);
+    assert.equal(accepted.reading, 45210, meterType);
+  }
+
+  for (const { rawDisplayText, multiplierApplied } of [
+    { rawDisplayText: '4521.0', multiplierApplied: 'x10' },
+    { rawDisplayText: '4521.0 x10', multiplierApplied: 'لا يوجد' },
+  ]) {
+    const rejected = parseFlowmeterVisionJson(JSON.stringify({
+      reading: 45210,
+      rawDisplayText,
+      meterType: 'Mechanical Model B',
+      multiplierApplied,
+      isClear: true,
+      confidence: 0.99,
+    }));
+    assert.equal(rejected.isClear, false);
+    assert.equal(rejected.reading, null);
+    assert.match(rejected.warningAr, /علامة ×10/);
+  }
+});
+
 test('extractFlowmeterReadingFromImageServer returns 503 when GEMINI_API_KEY is missing and uses gemini-2.5-flash with multi-meter prompt when configured', async () => {
   const missingKeyRes = await extractFlowmeterReadingFromImageServer({
     imageDataUrl: TINY_PNG_DATA_URL,
@@ -90,5 +122,7 @@ test('extractFlowmeterReadingFromImageServer returns 503 when GEMINI_API_KEY is 
   assert.match(FLOWMETER_OCR_SYSTEM_INSTRUCTION, /Badger Meter M5000/);
   assert.match(FLOWMETER_OCR_SYSTEM_INSTRUCTION, /SIEMENS SITRANS FM MAG 8000/);
   assert.match(FLOWMETER_OCR_SYSTEM_INSTRUCTION, /R100HV/);
+  assert.match(FLOWMETER_OCR_SYSTEM_INSTRUCTION, /بغض النظر عن اسم الموديل/);
+  assert.match(FLOWMETER_OCR_SYSTEM_INSTRUCTION, /فقط عندما تكون علامة ×10 واضحة/);
   assert.match(FLOWMETER_OCR_SYSTEM_INSTRUCTION, /∑\+/);
 });

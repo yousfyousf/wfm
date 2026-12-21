@@ -103,7 +103,11 @@ pub fn plan_renditions(
 /// Bandwidth estimate in kbps. `downlink_mbps_x100` avoids floats at the
 /// FFI boundary; `effective_type`: 0 unknown, 1 slow-2g, 2 2g, 3 3g, 4 4g.
 /// Returns -1 when unknown (mirrors the TS `null`).
-pub fn estimate_bandwidth_kbps(downlink_mbps_x100: u32, effective_type: u32, save_data: bool) -> i64 {
+pub fn estimate_bandwidth_kbps(
+    downlink_mbps_x100: u32,
+    effective_type: u32,
+    save_data: bool,
+) -> i64 {
     if save_data {
         return 400;
     }
@@ -280,7 +284,10 @@ mod tests {
         // Shared vectors with src/utils/videoQuality.test.ts
         let (plans, n) = plan(1920, 1080, true, false, 0);
         assert_eq!(n, 3);
-        assert_eq!([plans[0].height, plans[1].height, plans[2].height], [720, 480, 360]);
+        assert_eq!(
+            [plans[0].height, plans[1].height, plans[2].height],
+            [720, 480, 360]
+        );
         assert_eq!(plans[0].width, 1280);
 
         let (plans, n) = plan(720, 1280, false, false, 0);

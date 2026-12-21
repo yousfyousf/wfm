@@ -4,11 +4,15 @@ export interface GitHubUpdatesEnv {
   GITHUB_REPO?: string;
 }
 
+export type UpdateChannel = 'stable' | 'preview';
+
 export interface GitHubUpdateResponse {
   ok: boolean;
   status: 'ok' | 'private_or_not_found' | 'rate_limited' | 'network_error';
   latestVersion: string;
   hasUpdate: boolean;
+  channel?: UpdateChannel;
+  isPrerelease?: boolean;
   updateReason?: 'newer_version' | 'newer_publish_date';
   releaseTag?: string;
   releaseTitle: string;
@@ -174,6 +178,60 @@ export function compareSemverStrings(current: string, target: string): number {
   return t4 - c4;
 }
 
+function selectLatestCompletePreviewRelease(
+  releases: unknown,
+  repo: string
+): Record<string, unknown> | null {
+  if (!Array.isArray(releases)) return null;
+  const candidates = releases.flatMap((raw, index) => {
+    if (!raw || typeof raw !== 'object') return [];
+    const release = raw as Record<string, unknown>;
+    const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
+    const name = typeof release.name === 'string' ? release.name : '';
+    const version = extractSemverFromText(tag) || extractSemverFromText(name);
+    const publishedAt = typeof release.published_at === 'string' ? release.published_at : '';
+    const assets = Array.isArray(release.assets)
+      ? (release.assets as Array<Record<string, unknown>>)
+      : [];
+    const setup = assets.find((asset) => /setup.*\.exe$/i.test(String(asset.name || '')));
+    const apk = assets.find((asset) => /\.apk$/i.test(String(asset.name || '')));
+    const hasUsableAsset = (asset: Record<string, unknown> | undefined) =>
+      Boolean(
+        asset &&
+        typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0 &&
+        isTrustedGitHubDownloadUrl(
+          typeof asset.browser_download_url === 'string' ? asset.browser_download_url : undefined,
+          repo
+        )
+      );
+    if (
+      release.prerelease !== true ||
+      release.draft !== false ||
+      !version ||
+      !parseReleaseTimestamp(publishedAt) ||
+      !hasUsableAsset(setup) ||
+      !hasUsableAsset(apk)
+    ) return [];
+    const assetTimestamps = assets.flatMap((asset) => [
+      typeof asset.updated_at === 'string' ? asset.updated_at : undefined,
+      typeof asset.created_at === 'string' ? asset.created_at : undefined,
+    ]);
+    const newestTimestamp = pickNewestTimestamp(
+      typeof release.updated_at === 'string' ? release.updated_at : undefined,
+      publishedAt,
+      ...assetTimestamps
+    );
+    return [{ release, version, index, timestampMs: parseReleaseTimestamp(newestTimestamp)?.ms || 0 }];
+  });
+  candidates.sort((a, b) => {
+    const versionOrder = compareSemverStrings(a.version, b.version);
+    if (versionOrder !== 0) return versionOrder;
+    if (a.timestampMs !== b.timestampMs) return b.timestampMs - a.timestampMs;
+    return a.index - b.index;
+  });
+  return candidates[0]?.release || null;
+}
+
 export function createGitHubUpdatesClient(deps?: {
   getEnv?: () => GitHubUpdatesEnv;
   fetchImpl?: typeof fetch;
@@ -205,9 +263,12 @@ export function createGitHubUpdatesClient(deps?: {
   const checkLatestFromGitHub = async (params: {
     currentVersion?: string;
     localPublishedDate?: string;
+    channel?: UpdateChannel;
   }): Promise<GitHubUpdateResponse> => {
     const env = getEnv();
     const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO || PINNED_GITHUB_REPO);
+    const channel: UpdateChannel = params.channel === 'preview' ? 'preview' : 'stable';
+    const assetReleaseTag = channel === 'preview' ? 'preview-build' : 'latest-build';
     const currentVersion = (params.currentVersion || '2.0.95').replace(/^[^\d]*/, '') || '2.0.95';
     const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
 
@@ -229,30 +290,35 @@ export function createGitHubUpdatesClient(deps?: {
       // Independent first-round requests in parallel: sequential rounds
       // multiplied the wait on slow/offline connections (each request has
       // its own 10s timeout). Fallbacks below stay sequential.
+      const skippedStableLookup = { ok: false, status: 404, data: null };
       const [latestRes, firstContentsRes, firstCommitsRes, rawManifestRes] = await Promise.all([
         fetchJsonWithTimeout(
-          `https://api.github.com/repos/${repo}/releases/latest`,
+          channel === 'preview'
+            ? `https://api.github.com/repos/${repo}/releases?per_page=30`
+            : `https://api.github.com/repos/${repo}/releases/latest`,
           headers
         ),
-        fetchJsonWithTimeout(
-          `https://api.github.com/repos/${repo}/contents/public/version.json`,
-          headers
-        ),
-        fetchJsonWithTimeout(
-          `https://api.github.com/repos/${repo}/commits/main`,
-          headers
-        ),
+        channel === 'stable'
+          ? fetchJsonWithTimeout(`https://api.github.com/repos/${repo}/contents/public/version.json`, headers)
+          : Promise.resolve(skippedStableLookup),
+        channel === 'stable'
+          ? fetchJsonWithTimeout(`https://api.github.com/repos/${repo}/commits/main`, headers)
+          : Promise.resolve(skippedStableLookup),
         // Raw manifest: no GitHub API rate limit/auth. When the cloud
         // server's API access is throttled this still sees the real
         // latest version instead of reporting the caller's own.
-        fetchJsonWithTimeout(
-          `https://raw.githubusercontent.com/${repo}/main/public/version.json`,
-          { 'User-Agent': 'BalaghatTracker-Updater' }
-        ),
+        channel === 'stable'
+          ? fetchJsonWithTimeout(
+              `https://raw.githubusercontent.com/${repo}/main/public/version.json`,
+              { 'User-Agent': 'BalaghatTracker-Updater' }
+            )
+          : Promise.resolve(skippedStableLookup),
       ]);
       lastStatus = latestRes.status;
 
-      if (latestRes.ok && latestRes.data && typeof latestRes.data === 'object') {
+      if (channel === 'preview' && latestRes.ok && Array.isArray(latestRes.data)) {
+        releaseData = selectLatestCompletePreviewRelease(latestRes.data, repo);
+      } else if (latestRes.ok && latestRes.data && typeof latestRes.data === 'object') {
         releaseData = latestRes.data as Record<string, unknown>;
       } else if (latestRes.status === 404) {
         const listRes = await fetchJsonWithTimeout(
@@ -261,12 +327,41 @@ export function createGitHubUpdatesClient(deps?: {
         );
         lastStatus = listRes.status;
         if (listRes.ok && Array.isArray(listRes.data) && listRes.data.length > 0) {
-          releaseData = listRes.data[0] as Record<string, unknown>;
+          const releases = listRes.data as Array<Record<string, unknown>>;
+          releaseData = channel === 'preview'
+            ? selectLatestCompletePreviewRelease(releases, repo)
+            : releases[0];
         }
+      }
+
+      if (channel === 'preview' && !releaseData) {
+        const rateLimited = [401, 403, 429].includes(latestRes.status);
+        const previewUrl = `https://github.com/${repo}/releases/download/${assetReleaseTag}`;
+        return {
+          ok: !rateLimited,
+          status: rateLimited ? 'rate_limited' : 'ok',
+          latestVersion: currentVersion,
+          hasUpdate: false,
+          channel,
+          isPrerelease: false,
+          releaseTitle: rateLimited
+            ? 'تعذر فحص إصدارات المعاينة مؤقتاً'
+            : 'لا يوجد إصدار معاينة منشور حالياً',
+          releaseNotes: rateLimited
+            ? 'أعد المحاولة لاحقاً أو افتح صفحة الإصدارات التجريبية على GitHub.'
+            : 'ستظهر تحديثات المعاينة هنا فور نشر إصدار تجريبي جديد.',
+          exeDownloadUrl: `${previewUrl}/BalaghatTracker-Setup-x64.exe`,
+          apkDownloadUrl: `${previewUrl}/BalaghatTracker-Android.apk`,
+          portableExeDownloadUrl: `${previewUrl}/BalaghatTracker-Portable-x64.exe`,
+          // An empty timestamp keeps clients from treating this no-preview
+          // response as a newer same-version build.
+          publishedDate: '',
+        };
       }
 
       // 2) Also check public/version.json & latest commit on main branch on GitHub
       let repoVersionJson: Record<string, unknown> | null =
+        channel === 'stable' &&
         rawManifestRes.ok &&
         rawManifestRes.data &&
         typeof rawManifestRes.data === 'object' &&
@@ -278,13 +373,13 @@ export function createGitHubUpdatesClient(deps?: {
       let latestCommitMessage = '';
 
       let contentsRes = firstContentsRes;
-      if (!contentsRes.ok && contentsRes.status === 404) {
+      if (channel === 'stable' && !contentsRes.ok && contentsRes.status === 404) {
         contentsRes = await fetchJsonWithTimeout(
           `https://api.github.com/repos/${repo}/contents/version.json`,
           headers
         );
       }
-      if (!repoVersionJson && contentsRes.ok && contentsRes.data && typeof contentsRes.data === 'object') {
+      if (channel === 'stable' && !repoVersionJson && contentsRes.ok && contentsRes.data && typeof contentsRes.data === 'object') {
         const encoded = (contentsRes.data as { content?: string }).content;
         if (typeof encoded === 'string' && encoded.trim()) {
           try {
@@ -300,7 +395,7 @@ export function createGitHubUpdatesClient(deps?: {
       }
 
       // Check package.json on GitHub if public/version.json was not found
-      if (!repoVersionJson || !repoVersionJson.version) {
+      if (channel === 'stable' && (!repoVersionJson || !repoVersionJson.version)) {
         const pkgRes = await fetchJsonWithTimeout(
           `https://api.github.com/repos/${repo}/contents/package.json`,
           headers
@@ -335,8 +430,8 @@ export function createGitHubUpdatesClient(deps?: {
           releaseNotes: token
             ? `تعذر العثور على إصدار أو ملف version.json في مستودع (${repo}). تأكد من رفع الملفات أو نشر Release.`
             : `المستودع (${repo}) خاص أو لا يحتوي على ملف version.json منشور. لفحص المستودع الخاص، أضف GITHUB_TOKEN في إعدادات الأسرار (Secrets) أو اربط مستودعاً عاماً في الإعدادات.`,
-          exeDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Setup-x64.exe`,
-          apkDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Android.apk`,
+          exeDownloadUrl: `https://github.com/${repo}/releases/download/${assetReleaseTag}/BalaghatTracker-Setup-x64.exe`,
+          apkDownloadUrl: `https://github.com/${repo}/releases/download/${assetReleaseTag}/BalaghatTracker-Android.apk`,
           publishedDate: new Date().toISOString().slice(0, 10),
         };
       }
@@ -349,8 +444,8 @@ export function createGitHubUpdatesClient(deps?: {
           hasUpdate: false,
           releaseTitle: 'تم تجاوز حد طلبات الفحص مؤقتاً',
           releaseNotes: 'يرجى المحاولة مرة أخرى بعد قليل أو ضبط GITHUB_TOKEN لزيادة حد الطلبات.',
-          exeDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Setup-x64.exe`,
-          apkDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Android.apk`,
+          exeDownloadUrl: `https://github.com/${repo}/releases/download/${assetReleaseTag}/BalaghatTracker-Setup-x64.exe`,
+          apkDownloadUrl: `https://github.com/${repo}/releases/download/${assetReleaseTag}/BalaghatTracker-Android.apk`,
           publishedDate: new Date().toISOString().slice(0, 10),
         };
       }
@@ -383,9 +478,9 @@ export function createGitHubUpdatesClient(deps?: {
 
       const versionFromTag = extractSemverFromText(tagStr);
       const versionFromTitle = extractSemverFromText(relName);
-      const versionFromRepoJson = extractSemverFromText(
+      const versionFromRepoJson = channel === 'stable' ? extractSemverFromText(
         typeof repoVersionJson?.version === 'string' ? repoVersionJson.version : ''
-      );
+      ) : '';
 
       const candidateVersions = [
         versionFromTag,
@@ -401,13 +496,13 @@ export function createGitHubUpdatesClient(deps?: {
             )
           : '';
 
-      let exeDownloadUrl = `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Setup-x64.exe`;
-      let apkDownloadUrl = `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Android.apk`;
+      let exeDownloadUrl = `https://github.com/${repo}/releases/download/${assetReleaseTag}/BalaghatTracker-Setup-x64.exe`;
+      let apkDownloadUrl = `https://github.com/${repo}/releases/download/${assetReleaseTag}/BalaghatTracker-Android.apk`;
       let exeSizeBytes: number | undefined;
       let apkSizeBytes: number | undefined;
       let exeAssetName: string | undefined;
       let apkAssetName: string | undefined;
-      let portableExeDownloadUrl = `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Portable-x64.exe`;
+      let portableExeDownloadUrl = `https://github.com/${repo}/releases/download/${assetReleaseTag}/BalaghatTracker-Portable-x64.exe`;
       let portableExeSizeBytes: number | undefined;
       let portableExeSha256: string | undefined;
       let exeSha256: string | undefined;
@@ -471,16 +566,16 @@ export function createGitHubUpdatesClient(deps?: {
         }
       }
 
-      const repoVersionTimestamp = pickNewestTimestamp(
+      const repoVersionTimestamp = channel === 'stable' ? pickNewestTimestamp(
         typeof repoVersionJson?.publishedAt === 'string' ? repoVersionJson.publishedAt : '',
         typeof repoVersionJson?.publishedDate === 'string' ? repoVersionJson.publishedDate : ''
-      );
+      ) : '';
       const newestRemoteTimestamp = pickNewestTimestamp(
         relUpdatedAt,
         relPublishedAt,
         ...assetTimestamps,
         repoVersionTimestamp,
-        latestCommitDate
+        channel === 'stable' ? latestCommitDate : ''
       );
       const publishedDate = (
         newestRemoteTimestamp ||
@@ -547,6 +642,8 @@ export function createGitHubUpdatesClient(deps?: {
         status: 'ok',
         latestVersion: reportedLatestVersion,
         hasUpdate,
+        channel,
+        isPrerelease: releaseData?.prerelease === true,
         ...(updateReason ? { updateReason } : {}),
         releaseTag: tagStr || undefined,
         releaseTitle,
@@ -573,10 +670,11 @@ export function createGitHubUpdatesClient(deps?: {
         status: 'network_error',
         latestVersion: currentVersion,
         hasUpdate: false,
+        channel,
         releaseTitle: 'تعذر الاتصال بخادم التحديثات حالياً',
         releaseNotes: 'تحقق من اتصال الإنترنت ثم أعد المحاولة.',
-        exeDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Setup-x64.exe`,
-        apkDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Android.apk`,
+        exeDownloadUrl: `https://github.com/${repo}/releases/download/${assetReleaseTag}/BalaghatTracker-Setup-x64.exe`,
+        apkDownloadUrl: `https://github.com/${repo}/releases/download/${assetReleaseTag}/BalaghatTracker-Android.apk`,
         publishedDate: new Date().toISOString().slice(0, 10),
       };
     }

@@ -95,8 +95,13 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
           onClose: () => {},
         })
       );
-      expect(appearanceModalHtml).toContain('data-testid="cursor-settings-panel"');
-      expect(appearanceModalHtml).toContain('data-testid="cursor-enabled-toggle"');
+      expect(appearanceModalHtml).toContain('data-testid="settings-back-btn"');
+      expect(appearanceModalHtml).toContain('العودة إلى الصفحة السابقة');
+      expect(appearanceModalHtml).toContain('data-testid="settings-ui-customization"');
+      expect(appearanceModalHtml).toContain('data-testid="settings-font-scale-110"');
+      expect(appearanceModalHtml).toContain('data-testid="settings-ui-density-compact"');
+      expect(appearanceModalHtml).not.toContain('data-testid="cursor-settings-panel"');
+      expect(appearanceModalHtml).not.toContain('data-testid="cursor-enabled-toggle"');
       expect(appearanceModalHtml).not.toContain('settings-tab-companion');
     });
   });
@@ -195,7 +200,7 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
     });
   });
 
-  test('renders Direct Dashboard Login inside Gear Settings & OneDriveSettings without cluttering top header', () => {
+  test('renders password-first Dashboard Login in Gear Settings and keeps program customization out of Settings', () => {
     withEmulatedUiEnvironment('chrome', () => {
       const appSource = readProjectTextFile('src/App.tsx');
       expect(appSource).not.toContain('data-testid="header-dashboard-login-btn"');
@@ -216,14 +221,13 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
           onReset: () => {},
           onClose: () => {},
           onOpenDashboardLogin: () => {},
-          onOpenProgramCustomizer: () => {},
           onOpenExcelStyle: () => {},
           isDashboardOwnerVerified: false,
         })
       );
       expect(gearToolsHtml).toContain('data-testid="settings-modal-dashboard-login-btn"');
-      expect(gearToolsHtml).toContain('data-testid="settings-modal-program-customizer-btn"');
-      // Excel formatting lives only in its own tab, not in Settings.
+      expect(gearToolsHtml).not.toContain('settings-modal-program-customizer-btn');
+      // Program customization lives in the Excel formatting page, not in Settings.
       expect(gearToolsHtml).not.toContain('data-testid="settings-modal-excel-style-btn"');
       expect(gearToolsHtml).not.toContain('settings-excel-formatting-group');
 
@@ -237,9 +241,9 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       );
       expect(unauthModalHtml).toContain('data-testid="dashboard-direct-login-modal"');
       expect(unauthModalHtml).toContain('data-testid="dashboard-role-separation-notice"');
-      expect(unauthModalHtml).toContain('data-testid="direct-login-mode-otp"');
-      expect(unauthModalHtml).not.toContain('data-testid="direct-login-mode-request"');
-      expect(unauthModalHtml).toContain('data-testid="direct-dashboard-email-input"');
+      expect(unauthModalHtml).toContain('data-testid="direct-login-password-form"');
+      expect(unauthModalHtml).toContain('data-testid="direct-dashboard-password-btn"');
+      expect(unauthModalHtml).not.toContain('data-testid="direct-login-owner-otp-request-form"');
       expect(unauthModalHtml).toContain('data-testid="dashboard-modal-open-full-guard-btn"');
 
       const authModalHtml = renderToString(
@@ -268,25 +272,47 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
           },
           isDashboardAuthenticated: false,
           onOpenDashboardLogin: () => {},
+          onBack: () => {},
           onClose: () => {},
           onSave: () => {},
         })
       );
+      expect(settingsHtml).toContain('data-testid="settings-modal-back-btn"');
+      expect(settingsHtml).toContain('العودة إلى الشاشة السابقة');
       expect(settingsHtml).toContain('data-testid="settings-dashboard-access-card"');
       expect(settingsHtml).toContain('data-testid="settings-dashboard-status-badge"');
       expect(settingsHtml).toContain('data-testid="settings-dashboard-login-btn"');
+      expect(appSource).toContain("setAppearanceModalInitialTab('tools')");
+      expect(appSource).toContain('initialTab={appearanceModalInitialTab}');
     });
   });
 
-  test('clears green infoMsg banner when submitting or failing OTP verification and hydrates session vault cleanly', () => {
+  test('clears stale login messages, keeps owner OTP isolated, and hydrates the session vault cleanly', () => {
     withEmulatedUiEnvironment('chrome', () => {
       const loginModalSource = readProjectTextFile('src/components/DashboardLoginModal.tsx');
       const modalVerifySlice = loginModalSource.slice(
-        loginModalSource.indexOf('const handleVerifyOtp'),
-        loginModalSource.indexOf('const handleSubmitRequest')
+        loginModalSource.indexOf('const handleVerifyOwnerOtp'),
+        loginModalSource.indexOf('const handleSetOwnerPassword')
       );
       expect(modalVerifySlice).toContain('setInfoMsg(null)');
       expect(modalVerifySlice).toContain('setErrorMsg(');
+      expect(loginModalSource).toContain('data-testid="dashboard-password-recovery-btn"');
+      expect(loginModalSource).toContain('data-testid="dashboard-owner-otp-setup-btn"');
+      expect(loginModalSource).toContain('completeStaffDashboardPasswordSetup');
+      expect(loginModalSource).toContain("if (cleanEmail !== OWNER_EMAIL)");
+      expect(loginModalSource).not.toContain('Skip for now');
+
+      const appSource = readProjectTextFile('src/App.tsx');
+      expect(appSource).toContain('if (res.authenticated && res.isOwner === true)');
+
+      const reportFormSource = readProjectTextFile('src/components/ReportForm.tsx');
+      const localOnlyFlowmeterBranch = reportFormSource.slice(
+        reportFormSource.indexOf('if (!allowCloud)'),
+        reportFormSource.indexOf('const res = await extractFlowmeterReadingFromImage')
+      );
+      expect(localOnlyFlowmeterBranch).toContain('await fetch(ocrImageUrl)).blob()');
+      expect(localOnlyFlowmeterBranch).toContain('readFlowmeterPhoto(localPhoto)');
+      expect(localOnlyFlowmeterBranch).not.toContain('cloudConsent: true');
 
       const ownerDashSource = readProjectTextFile('src/components/OwnerDashboardView.tsx');
       const dashVerifySlice = ownerDashSource.slice(
@@ -440,9 +466,21 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       expect(tableHtml).toContain('data-testid="dynamic-filter-value-select"');
       expect(tableHtml).toContain('data-testid="dynamic-filter-value-input"');
       expect(tableHtml).toContain('data-testid="dynamic-filter-add-btn"');
+      expect(tableHtml).toContain('data-testid="export-excel-with-filters-btn"');
       expect(tableHtml).toContain('بحث شامل في جميع أعمدة وبيانات الجدول');
       expect(tableHtml).not.toContain('voice-search-btn');
       expect(tableHtml).not.toContain('البحث الصوتي');
+
+      const reportsTableSource = readProjectTextFile('src/components/ReportsTable.tsx');
+      expect(reportsTableSource).toContain('data-testid="export-filter-modal"');
+      expect(reportsTableSource).toContain('label={isEn ? \'Report type\' : \'نوع البلاغ\'}');
+      expect(reportsTableSource).toContain('label={isEn ? \'Report issue\' : \'مشكلة البلاغ\'}');
+      expect(reportsTableSource).toContain('تضمين المحدد');
+      expect(reportsTableSource).toContain('استبعاد المحدد');
+      expect(reportsTableSource).toContain('onExportExcel(activeExportFilters)');
+      expect(reportsTableSource).toContain('onClick={() => onExportExcel()}');
+      const reportExportFilterSource = readProjectTextFile('src/utils/reportExportFilters.ts');
+      expect(reportExportFilterSource).toContain('filterReportsForExcel');
 
       const customizerHtml = renderToString(
         React.createElement(ProgramCustomizerModal, {
@@ -474,4 +512,3 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
     });
   });
 });
-

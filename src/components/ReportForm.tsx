@@ -29,6 +29,8 @@ import { CalendarDatePicker } from './CalendarDatePicker';
 import { SuggestionInput } from './SuggestionInput';
 import { ReportTypePicker } from './ReportTypePicker';
 import { useLanguage } from '../utils/i18n';
+import { toUserFacingError } from '../utils/userFacingError';
+import { toProviderFacingError } from '../utils/providerError';
 import { resolveDynamicFormModel } from '../utils/dynamicTemplateForm';
 import {
   FLOWMETER_METER_ID_CUSTOM_KEY,
@@ -41,6 +43,8 @@ import {
   type FlowmeterGroupMap,
 } from '../utils/flowmeterLogic';
 import { extractFlowmeterReadingFromImage } from '../utils/flowmeterVisionClient';
+import { readFlowmeterPhoto } from '../utils/flowmeterOcr';
+import { confirmCloudOcrConsent } from '../utils/cloudOcrConsent';
 import { enhanceCanvasInPlace } from '../utils/imageEnhance';
 import { resolveTemplateLabels } from '../utils/templateLabels';
 import {
@@ -343,9 +347,66 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     }
   }, [draft.beforeImageDataUrl, draft.customValues]);
 
-  const runFlowmeterOcr = async (ocrImageUrl: string, hintLocation?: string) => {
+  const runFlowmeterOcr = async (ocrImageUrl: string, hintLocation?: string, allowCloud = false) => {
     if (!ocrImageUrl) return;
     latestOcrImageRef.current = ocrImageUrl;
+    if (!allowCloud) {
+      setOcrState({
+        status: 'loading',
+        message: isEn ? 'Reading locally; the photo will not be sent for cloud OCR.' : 'جارٍ إجراء القراءة محليًا؛ لن تُرسل الصورة إلى OCR سحابي.',
+      });
+      try {
+        const localPhoto = await (await fetch(ocrImageUrl)).blob();
+        const localResult = await readFlowmeterPhoto(localPhoto);
+        if (localResult.value === null) {
+          const candidates = localResult.candidates.length ? ` (${localResult.candidates.join(' / ')})` : '';
+          const message = isEn
+            ? `Local OCR could not resolve one reading${candidates}. Enter or review the reading manually; the photo was not sent to a cloud provider.`
+            : `لم تحسم القراءة المحلية قيمة واحدة${candidates}. أدخل القراءة أو راجعها يدويًا؛ لم تُرسل الصورة إلى مزود سحابي.`;
+          setOcrState({ status: 'warning', message });
+          onNotify?.('info', message);
+          return;
+        }
+
+        const currentDraft = latestDraftRef.current;
+        const nextReadingStr = String(localResult.value);
+        const existingReading = String(
+          currentDraft.customValues?.[FLOWMETER_READING_CUSTOM_KEY] ??
+            (readingColId ? currentDraft.customValues?.[readingColId] : '') ??
+            ''
+        ).trim();
+        if (existingReading && existingReading !== nextReadingStr && existingReading !== ocrFilledReadingRef.current) {
+          const message = isEn
+            ? `Local photo reading ${nextReadingStr} was not applied; your manual value ${existingReading} stays.`
+            : `لم تُطبَّق القراءة المحلية ${nextReadingStr}؛ ستبقى قيمتك اليدوية ${existingReading} كما هي.`;
+          setOcrState({ status: 'warning', message });
+          onNotify?.('info', message);
+          return;
+        }
+
+        ocrFilledReadingRef.current = nextReadingStr;
+        const nextCustom: Record<string, string> = {
+          ...(currentDraft.customValues || {}),
+          [FLOWMETER_READING_CUSTOM_KEY]: nextReadingStr,
+        };
+        if (readingColId && readingColId !== FLOWMETER_READING_CUSTOM_KEY) {
+          nextCustom[readingColId] = nextReadingStr;
+        }
+        onChange({ customValues: nextCustom });
+        const message = isEn
+          ? `Local OCR suggested ${nextReadingStr}; you can edit it. The photo was not sent to a cloud provider.`
+          : `اقترحت القراءة المحلية ${nextReadingStr}؛ يمكنك تعديلها. لم تُرسل الصورة إلى مزود سحابي.`;
+        setOcrState({ status: 'success', message });
+        onNotify?.('success', message);
+      } catch {
+        const message = isEn
+          ? 'Local OCR could not process this photo. Enter the reading manually; the photo was not sent to a cloud provider.'
+          : 'تعذرت معالجة الصورة محليًا. أدخل القراءة يدويًا؛ لم تُرسل الصورة إلى مزود سحابي.';
+        setOcrState({ status: 'warning', message });
+        onNotify?.('info', message);
+      }
+      return;
+    }
     setOcrState({
       status: 'loading',
       message: isEn
@@ -356,6 +417,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     const res = await extractFlowmeterReadingFromImage({
       imageDataUrl: ocrImageUrl,
       hintLocation: hintLocation || latestDraftRef.current.location,
+      cloudConsent: true,
     });
 
     const ext = res.extraction;
@@ -400,7 +462,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
         multiplierApplied: ext.multiplierApplied,
         confidence: ext.confidence,
         message: ext.warningAr
-          ? ext.warningAr
+          ? toUserFacingError(
+              ext.warningAr,
+              isEn ? 'The reading was extracted with a warning.' : ext.warningAr,
+              isEn
+            )
           : isEn
           ? `Extracted reading: ${nextReadingStr} (editable anytime)`
           : `تمت قراءة العداد: ${nextReadingStr} (الحقل قابل للتعديل اليدوي المباشر)`,
@@ -414,12 +480,13 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       return;
     }
 
-    const warnMsg =
-      ext?.warningAr ||
-      res.error ||
-      (isEn
+    const warnMsg = toProviderFacingError(
+      ext?.warningAr || { errorCode: res.errorCode, message: res.error },
+      isEn
         ? 'Could not read meter digits clearly — please enter the reading manually.'
-        : 'تعذر الجزم بأرقام العداد من الصورة — يرجى إدخال القراءة يدوياً.');
+        : 'تعذر التحقق من أرقام العداد في الصورة — يرجى إدخال القراءة يدوياً.',
+      isEn
+    );
     setOcrState({
       status: ext ? 'warning' : 'error',
       meterType: ext?.meterType,
@@ -441,7 +508,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     // الباقي سلامة بيانات: «بعد» هي نفس «قبل» بالضبط
     const sameAsBefore =
       slot === 'after' && Boolean(draft.beforeImageDataUrl) && dataUrl === draft.beforeImageDataUrl;
-    if (sameAsBefore && !window.confirm('صورة «بعد» هي نفس صورة «قبل» بالضبط. حفظها رغم ذلك؟')) return;
+    if (sameAsBefore && !window.confirm(
+      isEn
+        ? 'The after photo is exactly the same as the before photo. Save it anyway?'
+        : 'صورة «بعد» مطابقة تماماً لصورة «قبل». هل تريد حفظها رغم ذلك؟'
+    )) return;
     if (slot === 'before') {
       onChange({ beforeImageDataUrl: dataUrl, beforeImageName: file.name });
     } else {
@@ -535,7 +606,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             <div className="flex items-center gap-2 glass-subtle rounded-xl px-3.5 py-2 shrink-0">
               <Clock className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
               <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                {isEn ? 'Assign Velocity:' : 'التسجيل & للإسناد:'}
+                {isEn ? 'Assignment delay:' : 'مدة الإسناد:'}
               </span>
               <span
                 data-testid="live-delay-minutes"
@@ -556,7 +627,13 @@ export const ReportForm: React.FC<ReportFormProps> = ({
           className="mb-4 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 px-4 py-3 text-xs text-red-800 dark:text-red-200 space-y-1"
         >
           {validationErrors.map((err, i) => (
-            <div key={i}>• {err}</div>
+            <div dir="auto" key={i}>
+              • {toUserFacingError(
+                err,
+                isEn ? 'Please review the report fields and try again.' : 'يرجى مراجعة حقول البلاغ والمحاولة مرة أخرى.',
+                isEn
+              )}
+            </div>
           ))}
         </div>
       )}
@@ -623,7 +700,13 @@ export const ReportForm: React.FC<ReportFormProps> = ({
           className="mb-4 flex items-center gap-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 px-4 py-2.5 text-xs font-semibold text-red-800 dark:text-red-200"
         >
           <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>{liveDraftAlert.message}</span>
+          <span>
+            {isEn
+              ? liveDraftAlert.delayTier === 'critical_breach'
+                ? `Critical alert: Assignment delay (${liveDraftAlert.delayMinutes} min) exceeds the ${alertSettings.maxDelayMinutesThreshold}-minute limit. A delay reason is required before saving.`
+                : `Alert: Assignment delay (${liveDraftAlert.delayMinutes} min) exceeds ${alertSettings.maxDelayMinutesThreshold} min. A delay reason is required before saving.`
+              : liveDraftAlert.message}
+          </span>
         </div>
       )}
 
@@ -726,6 +809,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                         id="field-location"
                         testId="field-location-input"
                         listboxTestId="location-suggestions-listbox"
+                        dir="auto"
                         suggestions={rankedLocations}
                         value={draft.location}
                         onValueChange={(v) => onChange({ location: v })}
@@ -772,6 +856,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                           <SuggestionInput
                             id="field-flowmeter-group"
                             testId="flowmeter-shared-group-input"
+                            dir="auto"
                             suggestions={meterIdSuggestions}
                             value={activeSharedGroupName}
                             onValueChange={(nextGroup) => {
@@ -849,7 +934,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                                   [FLOWMETER_PHOTO_CUSTOM_KEY]: thumbUrl,
                                 },
                               });
-                              await runFlowmeterOcr(ocrUrl, draft.location);
+                              const allowCloud = confirmCloudOcrConsent(isEn);
+                              await runFlowmeterOcr(ocrUrl, draft.location, allowCloud);
                             }}
                           />
                           <button
@@ -868,12 +954,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                                 type="button"
                                 data-testid="flowmeter-rescan-ocr-btn"
                                 disabled={ocrState.status === 'loading'}
-                                onClick={() =>
+                                onClick={() => {
+                                  const allowCloud = confirmCloudOcrConsent(isEn);
                                   void runFlowmeterOcr(
                                     latestOcrImageRef.current || currentPhotoUrl,
-                                    draft.location
-                                  )
-                                }
+                                    draft.location,
+                                    allowCloud
+                                  );
+                                }}
                                 className="inline-flex items-center gap-1 rounded-lg border border-sky-400/60 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-bold text-sky-800 dark:text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 cursor-pointer"
                               >
                                 <RefreshCw className={`w-3 h-3 ${ocrState.status === 'loading' ? 'animate-spin' : ''}`} />
@@ -925,7 +1013,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                         ) : (
                           <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                         )}
-                        <span className="flex-1 min-w-0">{ocrState.message}</span>
+                        <span dir="auto" className="flex-1 min-w-0">{ocrState.message}</span>
                         {ocrState.meterType && (
                           <span className="rounded bg-black/5 dark:bg-white/10 px-1.5 py-0.5 text-[10px]">
                             {ocrState.meterType}
@@ -1049,6 +1137,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       </label>
                       <SuggestionInput
                         id="field-report-issue"
+                        dir="auto"
                         suggestions={readingNotesSuggestions}
                         value={draft.reportIssue}
                         onValueChange={(v) => onChange({ reportIssue: v })}
@@ -1088,6 +1177,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             <SuggestionInput
               id="field-contractor"
               testId="field-contractor-input"
+              dir="auto"
               suggestions={contractorSuggestions}
               value={draft.contractor}
               onValueChange={(v) => onChange({ contractor: v })}
@@ -1115,6 +1205,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               id="field-location"
               testId="field-location-input"
               listboxTestId="location-suggestions-listbox"
+              dir="auto"
               suggestions={rankedLocations}
               value={draft.location}
               onValueChange={(v) => onChange({ location: v })}
@@ -1293,6 +1384,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               id="field-report-issue"
               testId="field-report-issue-input"
               listboxTestId="report-issue-suggestions"
+              dir="auto"
               suggestions={knownReportIssues}
               value={draft.reportIssue}
               onValueChange={(v) => onChange({ reportIssue: v })}
@@ -1345,6 +1437,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       id="field-assign-issue"
                       testId="field-assign-issue-input"
                       listboxTestId="assign-issue-suggestions"
+                      dir="auto"
                       suggestions={knownAssignmentIssues}
                       value={draft.assignmentIssue}
                       onValueChange={(v) => onChange({ assignmentIssue: v })}
@@ -1575,6 +1668,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     </label>
                     <SuggestionInput
                       id={`field-custom-${col.id}`}
+                      dir="auto"
                       suggestions={customColumnSuggestions(col)}
                       value={val}
                       onValueChange={(v) => updateCustomVal(v)}

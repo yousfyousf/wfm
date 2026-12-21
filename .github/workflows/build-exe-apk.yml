@@ -11,6 +11,15 @@ on:
     paths-ignore:
       - "**.md"
   workflow_dispatch:
+    inputs:
+      release_channel:
+        description: Release channel to publish
+        type: choice
+        options:
+          - stable
+          - preview
+        default: stable
+        required: true
 
 permissions:
   contents: read
@@ -82,14 +91,21 @@ jobs:
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
+          UPDATE_CHANNEL: ${{ inputs.release_channel || 'stable' }}
         run: |
           VERSION=$(node -p "require('./desktop-electron/package.json').version")
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG="$GITHUB_REF_NAME"
             TITLE="الإصدار ${TAG#v}"
+            PRERELEASE=0
+          elif [[ "$UPDATE_CHANNEL" == "preview" ]]; then
+            TAG="preview-build"
+            TITLE="معاينة ${VERSION} — بناء رقم ${GITHUB_RUN_NUMBER}"
+            PRERELEASE=1
           else
             TAG="latest-build"
             TITLE="أحدث نسخة ${VERSION} — بناء رقم ${GITHUB_RUN_NUMBER}"
+            PRERELEASE=0
             # Never delete the previous release before new builds succeed:
             # assets are replaced in place via `gh release upload --clobber`.
           fi
@@ -113,10 +129,16 @@ jobs:
 
           for attempt in 1 2 3 4 5; do
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release edit "$TAG" --title "$TITLE" --notes-file notes.md --latest || true
+              if [[ "$PRERELEASE" == "1" ]]; then
+                gh release edit "$TAG" --title "$TITLE" --notes-file notes.md --prerelease || true
+              else
+                gh release edit "$TAG" --title "$TITLE" --notes-file notes.md --latest || true
+              fi
               break
             fi
-            if gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md --latest; then
+            if [[ "$PRERELEASE" == "1" ]]; then
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md --prerelease && break
+            elif gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md --latest; then
               break
             fi
             if [ "$attempt" = 5 ]; then

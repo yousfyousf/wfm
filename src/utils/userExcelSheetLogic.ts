@@ -302,18 +302,26 @@ export function filterAndSortUserSheetRows(
   const monthFilter = (options.monthFilter || '').trim();
   const delayFilter = options.delayFilter || 'all';
   const threshold = options.delayThreshold && options.delayThreshold > 0 ? options.delayThreshold : 15;
+  // Do not decode/index attachments for every row when they are not part of
+  // the current filter or sort. Cache counts within this invocation so the
+  // comparison sort does not repeatedly scan the same report's images.
+  const attachmentCounts = new Map<ReportRecord, number>();
+  const attachmentCount = (rep: ReportRecord): number => {
+    const cached = attachmentCounts.get(rep);
+    if (cached !== undefined) return cached;
+    const count = collectReportAttachments(rep).length;
+    attachmentCounts.set(rep, count);
+    return count;
+  };
 
   const filtered = reports.filter((rep) => {
     if (monthFilter && monthFilter !== 'all' && recordMonthKey(rep) !== normalizeMonthKey(monthFilter)) {
       return false;
     }
 
-    const delay = Number(rep.assignmentDelayMinutes) || 0;
-    const attachmentsCount = collectReportAttachments(rep).length;
-
     if (delayFilter === 'delayed' && classifyReportDelay(rep, threshold) !== 'delayed') return false;
     if (delayFilter === 'on_time' && classifyReportDelay(rep, threshold) !== 'onTime') return false;
-    if (delayFilter === 'with_attachments' && attachmentsCount === 0) return false;
+    if (delayFilter === 'with_attachments' && attachmentCount(rep) === 0) return false;
 
     if (!q) return true;
     const haystackParts = [
@@ -354,7 +362,7 @@ export function filterAndSortUserSheetRows(
       return (msA - msB) * dir;
     }
     if (key === '__attachments__') {
-      return (collectReportAttachments(a).length - collectReportAttachments(b).length) * dir;
+      return (attachmentCount(a) - attachmentCount(b)) * dir;
     }
     const valA = getCellDisplayValueForReport(a, key, 0);
     const valB = getCellDisplayValueForReport(b, key, 0);

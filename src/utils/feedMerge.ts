@@ -9,9 +9,36 @@ export interface FeedItemLike {
   isPinned?: boolean;
 }
 
-export function mergeFirstPage<T extends FeedItemLike>(current: T[], firstPage: T[]): T[] {
+export function isAuthoritativeEmptyFirstPage(
+  page:
+    | {
+        posts?: unknown;
+        total?: unknown;
+        hasMore?: unknown;
+        nextCursor?: unknown;
+      }
+    | null
+    | undefined,
+  requestedCursor?: string | null
+): boolean {
+  const firstPageRequested = requestedCursor === undefined || requestedCursor === null || requestedCursor === '';
+  return (
+    firstPageRequested &&
+    Array.isArray(page?.posts) &&
+    page.posts.length === 0 &&
+    page.total === 0 &&
+    page.hasMore === false &&
+    page.nextCursor === null
+  );
+}
+
+export function mergeFirstPage<T extends FeedItemLike>(
+  current: T[],
+  firstPage: T[],
+  options: { authoritativeEmpty?: boolean } = {}
+): T[] {
+  if (firstPage.length === 0) return options.authoritativeEmpty ? [] : [...current];
   if (current.length === 0) return [...firstPage];
-  if (firstPage.length === 0) return [...current];
   const freshById = new Map(firstPage.map((post) => [post.id, post]));
   const currentIds = new Set(current.map((post) => post.id));
   const brandNew = firstPage.filter((post) => !currentIds.has(post.id));

@@ -1,22 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   DASHBOARD_SESSION_STORAGE_KEY,
   LEGACY_DASHBOARD_SESSION_KEY,
   canSafelyMutateBrowserPath,
   checkDashboardServerSession,
   clearDashboardSessionStorage,
+  hydrateDashboardSessionVault,
   isDashboardPathRequested,
   isDashboardSessionExpired,
   isStrictSixDigitOtpInput,
   isValidEmailAddress,
+  issueStaffDashboardPasswordCode,
   loadPersistedDashboardSession,
+  loadOwnerCredential,
   logoutDashboardServerSession,
+  loginDashboardWithPassword,
   requestDashboardOtpCode,
   resolveEffectiveAccessRole,
+  resolveDashboardStaffSections,
+  resolveDashboardViewKind,
+  shouldRequireOwnerPasswordSetup,
   savePersistedDashboardSession,
   syncDashboardLocationBar,
   verifyDashboardOtpCode,
+  completeStaffDashboardPasswordSetup,
 } from './dashboardAuth';
 import { resetBackendClientStateForTests } from './telemetrySync';
 
@@ -58,11 +68,59 @@ test('strict role separation: operator registration never grants owner_admin wit
   assert.equal(
     resolveEffectiveAccessRole({
       isDashboardAuthenticated: true,
+      isDashboardOwner: false,
       operatorName: 'أي مشغل',
       operatorPhone: '0500000000',
     }),
+    'operator'
+  );
+  assert.equal(
+    resolveEffectiveAccessRole({ isDashboardAuthenticated: true, isDashboardOwner: true }),
     'owner_admin'
   );
+  assert.equal(
+    resolveEffectiveAccessRole({ isDashboardAuthenticated: true }),
+    'guest',
+    'authentication without an explicit owner flag must not imply owner privileges'
+  );
+});
+
+test('staff sessions route to the isolated staff dashboard and never the owner dashboard', () => {
+  assert.equal(resolveDashboardViewKind({ isOwnerVerified: false, isStaffVerified: true }), 'staff');
+  assert.equal(resolveDashboardViewKind({ isOwnerVerified: true, isStaffVerified: false }), 'owner');
+  assert.equal(resolveDashboardViewKind({ isOwnerVerified: false, isStaffVerified: false }), 'owner');
+  assert.equal(resolveDashboardViewKind({ isOwnerVerified: true, isStaffVerified: true }), 'owner');
+
+  const appSource = readFileSync(fileURLToPath(new URL('../App.tsx', import.meta.url)), 'utf8');
+  const staffRouteIndex = appSource.indexOf("resolveDashboardViewKind({");
+  const staffComponentIndex = appSource.indexOf('<DashboardStaffView', staffRouteIndex);
+  const ownerComponentIndex = appSource.indexOf('<OwnerDashboardView', staffComponentIndex);
+  assert.ok(staffRouteIndex >= 0 && staffComponentIndex > staffRouteIndex && ownerComponentIndex > staffComponentIndex);
+
+  const staffViewSource = readFileSync(fileURLToPath(new URL('../components/DashboardStaffView.tsx', import.meta.url)), 'utf8');
+  assert.match(staffViewSource, /sectionAccess\.userExport && <section/);
+  assert.match(staffViewSource, /sectionAccess\.userSummaries && <section/);
+  assert.match(staffViewSource, /sectionAccess\.communityPosts && <section/);
+});
+
+test('users.export alone exposes only the full-export section, not user summaries or community posts', () => {
+  assert.deepEqual(resolveDashboardStaffSections(['users.export']), {
+    communityPosts: false,
+    userSummaries: false,
+    userExport: true,
+  });
+  assert.deepEqual(resolveDashboardStaffSections(['users.view']), {
+    communityPosts: false,
+    userSummaries: true,
+    userExport: false,
+  });
+});
+
+test('owner password setup is required for first login or explicit recovery, never for non-owners', () => {
+  assert.equal(shouldRequireOwnerPasswordSetup(true, false, false), true);
+  assert.equal(shouldRequireOwnerPasswordSetup(true, true, true), true);
+  assert.equal(shouldRequireOwnerPasswordSetup(true, true, false), false);
+  assert.equal(shouldRequireOwnerPasswordSetup(false, false, true), false);
 });
 
 test('validates email format, OTP digits, and session expiration accurately', () => {
@@ -383,4 +441,108 @@ test('preserves continuous and non-expired multi-day dashboard sessions on trans
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
+});
+
+test('client password login and owner-issued staff code use separate routes without OTP login', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevFetch = globalThis.fetch;
+  const localStorage = createMemoryStorage();
+  const sessionStorage = createMemoryStorage();
+  const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  try {
+    resetBackendClientStateForTests();
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'https:', host: 'example.test', hostname: 'example.test', pathname: '/', hash: '', search: '', href: 'https://example.test/' },
+      localStorage,
+      sessionStorage,
+      dispatchEvent: () => true,
+    };
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const urlText = String(url);
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      requests.push({ url: urlText, body });
+      const responseBody = urlText.endsWith('/api/dashboard/password-login')
+        ? { ok: true, email: 'analyst@example.com', isOwner: false, sessionToken: 'staff-password-session-1234567890' }
+        : { ok: true, email: 'analyst@example.com', isOwner: false, sessionToken: 'staff-setup-session-1234567890' };
+      return new Response(JSON.stringify(responseBody), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    const login = await loginDashboardWithPassword({ email: 'analyst@example.com', password: 'Correct-Horse-Battery-47', stayDays: 7 });
+    assert.equal(login.ok, true);
+    assert.equal(login.isOwner, false);
+    const setup = await completeStaffDashboardPasswordSetup({
+      email: 'analyst@example.com',
+      password: 'Another-Strong-Password-99',
+      code: 'owner-issued-once',
+      stayDays: 7,
+    });
+    assert.equal(setup.ok, true);
+    assert.equal(setup.isOwner, false);
+    assert.deepEqual(requests.map((request) => request.url), [
+      '/api/dashboard/password-login',
+      '/api/dashboard/staff/set-password',
+    ]);
+    assert.equal(requests[0].body.password, 'Correct-Horse-Battery-47');
+    assert.equal(requests[1].body.setupToken, 'owner-issued-once');
+    assert.equal(requests[1].body.password, 'Another-Strong-Password-99');
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('client blocks OTP for staff and blocks staff-code issuance for the owner before network calls', async () => {
+  const prevFetch = globalThis.fetch;
+  let networkCalls = 0;
+  globalThis.fetch = (async () => {
+    networkCalls += 1;
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    const staffRequest = await requestDashboardOtpCode('analyst@example.com');
+    const staffVerify = await verifyDashboardOtpCode({ email: 'analyst@example.com', code: '123456', stayDays: 7 });
+    const ownerStaffCode = await issueStaffDashboardPasswordCode('youssef.i.ahmed.dev@gmail.com');
+    assert.equal(staffRequest.ok, false);
+    assert.equal(staffVerify.ok, false);
+    assert.equal(ownerStaffCode.ok, false);
+    assert.equal(networkCalls, 0);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('hydrates the owner password credential from the Electron secure vault for routine password sign-in', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const values = new Map<string, string>([['balaghat_owner_credential_v1', 'cred_v1.test-owner-device-credential']]);
+  try {
+    (globalThis as { window?: unknown }).window = {
+      electronPlatform: {
+        isElectron: true,
+        secureStorageGet: async (key: string) => values.get(key) ?? null,
+        secureStorageSet: async (key: string, value: string) => { values.set(key, value); return true; },
+        secureStorageDelete: async (key: string) => values.delete(key),
+      },
+      localStorage: createMemoryStorage(),
+      sessionStorage: createMemoryStorage(),
+    };
+    await hydrateDashboardSessionVault();
+    assert.equal(loadOwnerCredential(), 'cred_v1.test-owner-device-credential');
+  } finally {
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('Dashboard login interface defaults to password and keeps email OTP in owner-only UI', () => {
+  const source = readFileSync(fileURLToPath(new URL('../components/DashboardLoginModal.tsx', import.meta.url)), 'utf8');
+  assert.match(source, /useState<LoginMode>\('password'\)/);
+  assert.match(source, /data-testid="direct-login-password-form"/);
+  assert.match(source, /mode === 'staff-code'/);
+  assert.match(source, /mode === 'owner-otp'/);
+  assert.match(source, /if \(cleanEmail !== OWNER_EMAIL\)/);
+  assert.match(source, /data-testid="dashboard-password-recovery-btn"/);
+  assert.match(source, /data-testid="dashboard-owner-otp-setup-btn"/);
 });

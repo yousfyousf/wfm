@@ -136,11 +136,30 @@ function pickRecorderMimeType(): string | null {
   return null;
 }
 
-function isWeakDevice(): boolean {
-  const nav = navigator as Navigator & { deviceMemory?: number };
-  const cores = nav.hardwareConcurrency || 4;
-  const memory = nav.deviceMemory || 4;
-  return cores <= 4 || memory <= 3;
+/**
+ * Bound simultaneous native encoders. Unknown RAM is common on mobile
+ * browsers, so it deliberately selects the single-encoder path rather
+ * than assuming that a many-core device also has enough memory.
+ */
+export function videoEncoderLimit(
+  cores?: number,
+  deviceMemoryGb?: number,
+  lowSpecMode = false,
+): number {
+  if (lowSpecMode) return 1;
+  const c = typeof cores === 'number' && Number.isFinite(cores) && cores > 0
+    ? Math.floor(cores)
+    : 4;
+  const memoryKnown = typeof deviceMemoryGb === 'number' && Number.isFinite(deviceMemoryGb) && deviceMemoryGb > 0;
+  if (c <= 4 || !memoryKnown || deviceMemoryGb! <= 3) return 1;
+  if (c <= 8 || deviceMemoryGb! <= 8) return 2;
+  return 3;
+}
+
+/** Keep the lowest-resolution plans when the resource budget is smaller. */
+export function limitVideoRenditionPlans(plans: RenditionPlan[], limit: number): RenditionPlan[] {
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 1;
+  return plans.slice(-safeLimit);
 }
 
 export async function transcodeVideoFile(
@@ -178,13 +197,21 @@ export async function transcodeVideoFile(
     );
   }
 
-  const plans = planRenditions({
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  const lowSpecMode = typeof document !== 'undefined' &&
+    document.documentElement.classList.contains('low-spec-mode');
+  const encoderLimit = videoEncoderLimit(nav.hardwareConcurrency, nav.deviceMemory, lowSpecMode);
+  const plannedRenditions = planRenditions({
     sourceWidth: probe.width,
     sourceHeight: probe.height,
     hasAudio: probe.hasAudio,
-    weakDevice: isWeakDevice(),
+    weakDevice: encoderLimit === 1,
     durationSec: probe.durationSec,
   });
+  // plans are ordered high-to-low; on constrained devices keep the
+  // smallest valid output, preserving upload/playback while avoiding a
+  // second recorder, canvas, and encoder in parallel.
+  const plans = limitVideoRenditionPlans(plannedRenditions, encoderLimit);
   const mimeType = pickRecorderMimeType();
 
   // Fallback: keep the original when re-encoding is impossible but it fits.

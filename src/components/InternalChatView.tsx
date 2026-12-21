@@ -9,9 +9,11 @@ import {
   Loader2,
   MessagesSquare,
   Phone,
+  Plus,
   Search,
   Send,
   ShieldCheck,
+  Users,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -23,6 +25,8 @@ import {
   fetchChatThreads,
   fetchDirectoryProfiles,
   flushChatOfflineOutbox,
+  createChatGroup,
+  hideChatMessage,
   InternalChatMessage,
   loadChatOfflineOutbox,
   markChatThreadRead,
@@ -35,7 +39,13 @@ import {
 } from '../utils/telemetrySync';
 import { toUserFacingError } from '../utils/userFacingError';
 import { playInteractionSound } from '../utils/interactionSounds';
-import { backoffDelayMs } from '../utils/adaptiveSync';
+import { backoffDelayMs, socialPollIntervalMs } from '../utils/adaptiveSync';
+import {
+  appendCommunityMessageIfCurrent,
+  createCommunityRequestGeneration,
+  mergeLatestCommunityMessagesIfCurrent,
+  prependCommunityMessagesIfCurrent,
+} from '../utils/communityRequestGeneration';
 import { useLanguage } from '../utils/i18n';
 import {
   setLastSyncError,
@@ -124,6 +134,11 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedPeerKey, setSelectedPeerKey] = useState<string | null>(null);
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [groupTitleDraft, setGroupTitleDraft] = useState('');
+  const [groupMemberKeys, setGroupMemberKeys] = useState<string[]>([]);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [groupCreateError, setGroupCreateError] = useState<string | null>(null);
   const [messages, setMessages] = useState<InternalChatMessage[]>([]);
   const [draftText, setDraftText] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
@@ -134,6 +149,8 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   const [nextBeforeId, setNextBeforeId] = useState<string | null>(null);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const lastMessageIdRef = useRef<string>('');
+  const activeConversationRequestRef = useRef(createCommunityRequestGeneration());
+  const conversationScopeRef = useRef(createCommunityRequestGeneration());
   const [isSending, setIsSending] = useState(false);
   const [pendingOutboxVersion, setPendingOutboxVersion] = useState(0);
   const [outboxStatus, setOutboxStatus] = useState<OutboxStatusSnapshot | null>(null);
@@ -176,9 +193,11 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   }, [isEn, onUnreadChange]);
 
   const loadActiveConversation = useCallback(async (peerKey: string) => {
+    const requestGeneration = activeConversationRequestRef.current.next();
     setIsLoadingChat(true);
     try {
       const res = await fetchChatMessages(peerKey, { limit: 40 });
+      if (!activeConversationRequestRef.current.isCurrent(requestGeneration)) return;
       if (res.callerKey) setCallerKey(res.callerKey);
       if (res.ok) {
         setMessages(res.messages);
@@ -186,6 +205,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         setNextBeforeId(res.nextBeforeId);
         setSendError(null);
         await markChatThreadRead(peerKey);
+        if (!activeConversationRequestRef.current.isCurrent(requestGeneration)) return;
         setThreads((prev) =>
           prev.map((t) => (t.peerKey === peerKey ? { ...t, unreadCount: 0 } : t))
         );
@@ -199,6 +219,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         );
       }
     } catch (err) {
+      if (!activeConversationRequestRef.current.isCurrent(requestGeneration)) return;
       if (typeof navigator === 'undefined' || navigator.onLine !== false) {
         setSendError(
           toUserFacingError(
@@ -209,23 +230,49 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         );
       }
     } finally {
-      setIsLoadingChat(false);
+      if (activeConversationRequestRef.current.isCurrent(requestGeneration)) {
+        setIsLoadingChat(false);
+      }
     }
   }, [isEn]);
+
+  const selectConversation = useCallback((peerKey: string | null) => {
+    if (peerKey === selectedPeerKey) return;
+    conversationScopeRef.current.next();
+    activeConversationRequestRef.current.invalidate();
+    setMessages([]);
+    setHasOlderMessages(false);
+    setNextBeforeId(null);
+    setIsLoadingOlder(false);
+    setIsSending(false);
+    setSendError(null);
+    setIsLoadingChat(Boolean(peerKey));
+    setSelectedPeerKey(peerKey);
+  }, [selectedPeerKey]);
 
   useEffect(() => {
     void loadSidebar();
   }, [loadSidebar]);
 
   useEffect(() => {
-    if (!selectedPeerKey) return;
+    if (!selectedPeerKey) {
+      activeConversationRequestRef.current.invalidate();
+      return;
+    }
+    const conversationGeneration = conversationScopeRef.current.current();
     setSendError(null);
     void loadActiveConversation(selectedPeerKey);
 
-    const intervalMs = getNetworkQualitySnapshot().recommendedPollIntervalMs;
+    const intervalMs = socialPollIntervalMs(
+      getNetworkQualitySnapshot().recommendedPollIntervalMs
+    );
     let consecutiveFailures = 0;
     let nextPollAt = 0;
+    let nextSidebarRefreshAt = 0;
+    let pollInFlight = false;
+    let cancelled = false;
     const pollOnce = () => {
+      if (cancelled || pollInFlight) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       // Exponential backoff on failures: weak networks get quiet retries,
@@ -234,27 +281,34 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
       // Skip background polls while every backend origin is in failure
       // cooldown; polling resumes on the first tick after expiry.
       if (areAllBackendEndpointsCoolingDown()) return;
+      pollInFlight = true;
       void fetchChatMessages(selectedPeerKey, { limit: 40 }).then((res) => {
+        if (cancelled || !conversationScopeRef.current.isCurrent(conversationGeneration)) return;
         if (res.ok) {
           consecutiveFailures = 0;
           nextPollAt = 0;
           // Merge the fresh latest page; older pages already loaded stay.
-          setMessages((prev) => {
-            const byId = new Map(prev.map((m) => [m.id, m]));
-            for (const m of res.messages) byId.set(m.id, m);
-            return [...byId.values()].sort(
-              (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
-            );
-          });
+          setMessages((prev) => mergeLatestCommunityMessagesIfCurrent(
+            conversationScopeRef.current,
+            conversationGeneration,
+            prev,
+            res.messages,
+          ));
+          if (Date.now() >= nextSidebarRefreshAt) {
+            nextSidebarRefreshAt = Date.now() + 15_000;
+            void loadSidebar();
+          }
         } else {
           consecutiveFailures += 1;
           nextPollAt = Date.now() + backoffDelayMs(consecutiveFailures, intervalMs);
         }
       }).catch(() => {
+        if (cancelled) return;
         consecutiveFailures += 1;
         nextPollAt = Date.now() + backoffDelayMs(consecutiveFailures, intervalMs);
+      }).finally(() => {
+        pollInFlight = false;
       });
-      if (consecutiveFailures === 0) void loadSidebar();
     };
 
     const interval = setInterval(pollOnce, intervalMs);
@@ -269,6 +323,8 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
       window.addEventListener('online', onResume);
     }
     return () => {
+      cancelled = true;
+      activeConversationRequestRef.current.invalidate();
       clearInterval(interval);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onResume);
@@ -322,6 +378,9 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         lastMessageAt?: string;
         updatedAt?: string;
         unreadCount: number;
+        kind?: 'direct' | 'group';
+        groupId?: string;
+        participantCount?: number;
       }
     >();
 
@@ -336,6 +395,9 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         lastMessageAt: t.lastMessageAt,
         updatedAt: t.lastMessageAt,
         unreadCount: t.unreadCount || 0,
+        kind: t.kind || 'direct',
+        ...(t.groupId ? { groupId: t.groupId } : {}),
+        ...(t.participantCount ? { participantCount: t.participantCount } : {}),
       });
     }
 
@@ -371,46 +433,52 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   const combinedMessages = useMemo(() => {
     if (!selectedPeerKey) return messages;
     const queuedForPeer = loadChatOfflineOutbox()
-      .filter((q) => q.recipientKey === selectedPeerKey)
+      .filter((q) => activePeer?.kind === 'group' ? q.groupId === activePeer.groupId : !q.groupId && q.recipientKey === selectedPeerKey)
       .filter((q) => !messages.some((m) => m.clientTempId === q.clientTempId))
       .map<InternalChatMessage>((q) => ({
         id: q.clientTempId,
         clientTempId: q.clientTempId,
         senderKey: callerKey || 'me',
-        senderName: operatorProfile.name || 'أنا',
+        senderName: operatorProfile.name || (isEn ? 'Me' : 'أنا'),
         recipientKey: q.recipientKey,
         recipientName: q.recipientName,
+        ...(q.groupId ? { groupId: q.groupId } : {}),
         text: q.text,
         createdAt: q.createdAt,
         status: 'pending',
       }));
     return [...messages, ...queuedForPeer];
-  }, [messages, selectedPeerKey, callerKey, operatorProfile.name, pendingOutboxVersion]);
+  }, [messages, selectedPeerKey, callerKey, operatorProfile.name, pendingOutboxVersion, activePeer, isEn]);
 
   const loadOlderMessages = useCallback(async () => {
     if (!selectedPeerKey || !hasOlderMessages || !nextBeforeId || isLoadingOlder) return;
+    const peerKey = selectedPeerKey;
+    const conversationGeneration = conversationScopeRef.current.current();
     setIsLoadingOlder(true);
     try {
-      const res = await fetchChatMessages(selectedPeerKey, {
+      const res = await fetchChatMessages(peerKey, {
         limit: 40,
         beforeId: nextBeforeId,
       });
-      if (res.ok) {
-        setMessages((prev) => {
-          const known = new Set(prev.map((m) => m.id));
-          return [...res.messages.filter((m) => !known.has(m.id)), ...prev];
-        });
-        setHasOlderMessages(res.hasMore);
-        setNextBeforeId(res.nextBeforeId);
+      if (res.ok && conversationScopeRef.current.isCurrent(conversationGeneration)) {
+        setMessages((prev) => prependCommunityMessagesIfCurrent(
+          conversationScopeRef.current,
+          conversationGeneration,
+          prev,
+          res.messages,
+        ));
+        setHasOlderMessages((current) => conversationScopeRef.current.updateIfCurrent(conversationGeneration, current, () => res.hasMore));
+        setNextBeforeId((current) => conversationScopeRef.current.updateIfCurrent(conversationGeneration, current, () => res.nextBeforeId));
       }
     } finally {
-      setIsLoadingOlder(false);
+      setIsLoadingOlder((current) => conversationScopeRef.current.updateIfCurrent(conversationGeneration, current, () => false));
     }
   }, [selectedPeerKey, hasOlderMessages, nextBeforeId, isLoadingOlder]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPeerKey || !activePeer || !draftText.trim() || isSending) return;
+    const conversationGeneration = conversationScopeRef.current.current();
     const text = draftText.trim();
     setSendError(null);
 
@@ -426,14 +494,21 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
     setIsSending(true);
     try {
       const res = await sendChatMessage({
-        recipientKey: activePeer.peerKey,
-        recipientName: activePeer.peerName,
+        ...(activePeer.kind === 'group' && activePeer.groupId
+          ? { groupId: activePeer.groupId, recipientName: activePeer.peerName }
+          : { recipientKey: activePeer.peerKey, recipientName: activePeer.peerName }),
         text,
       });
+      if (!conversationScopeRef.current.isCurrent(conversationGeneration)) return;
       if (res.ok && res.message) {
         playInteractionSound('message');
         setDraftText('');
-        setMessages((prev) => [...prev, res.message!]);
+        setMessages((prev) => appendCommunityMessageIfCurrent(
+          conversationScopeRef.current,
+          conversationGeneration,
+          prev,
+          res.message!,
+        ));
         setLastSyncError(null, true);
         void loadSidebar();
         requestAnimationFrame(() => composerInputRef.current?.focus());
@@ -462,6 +537,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         );
       }
     } catch (err) {
+      if (!conversationScopeRef.current.isCurrent(conversationGeneration)) return;
       setSendError(
         toUserFacingError(
           err,
@@ -470,8 +546,46 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         )
       );
     } finally {
-      setIsSending(false);
+      setIsSending((current) => conversationScopeRef.current.updateIfCurrent(conversationGeneration, current, () => false));
     }
+  };
+
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!groupTitleDraft.trim() || groupMemberKeys.length === 0 || creatingGroup) return;
+    setCreatingGroup(true);
+    setGroupCreateError(null);
+    let result: Awaited<ReturnType<typeof createChatGroup>> | null = null;
+    try {
+      result = await createChatGroup({ title: groupTitleDraft.trim(), memberKeys: groupMemberKeys });
+    } catch (err) {
+      setGroupCreateError(
+        toUserFacingError(err, isEn ? 'Could not create the group.' : 'تعذر إنشاء المجموعة.', isEn)
+      );
+      setCreatingGroup(false);
+      return;
+    }
+    setCreatingGroup(false);
+    if (!result.ok || !result.group) {
+      setGroupCreateError(toUserFacingError(result.error, isEn ? 'Could not create the group.' : 'تعذر إنشاء المجموعة.', isEn));
+      return;
+    }
+    setShowCreateGroup(false);
+    setGroupTitleDraft('');
+    setGroupMemberKeys([]);
+    await loadSidebar();
+    selectConversation(`group:${result.group.id}`);
+  };
+
+  const handleHideMessage = async (message: InternalChatMessage, scope: 'me' | 'everyone') => {
+    if (!message.id || message.status === 'pending') return;
+    const result = await hideChatMessage(message.id, scope);
+    if (!result.ok) {
+      setSendError(toUserFacingError(result.error, isEn ? 'Could not hide the message.' : 'تعذر إخفاء الرسالة.', isEn));
+      return;
+    }
+    setMessages((prev) => prev.filter((item) => item.id !== message.id));
+    void loadSidebar();
   };
 
   const offlineOutboxCount = useMemo(
@@ -575,6 +689,67 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
               } py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 focus:bg-white dark:focus:bg-slate-800`}
             />
           </div>
+          <button
+            type="button"
+            data-testid="chat-create-group-toggle"
+            onClick={() => {
+              setGroupCreateError(null);
+              setShowCreateGroup((open) => !open);
+            }}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-sky-500/10 text-sky-700 dark:text-sky-300 px-3 py-2 text-xs font-bold hover:bg-sky-500/15"
+          >
+            <Plus className="w-4 h-4" />
+            {isEn ? 'Create group' : 'إنشاء مجموعة'}
+          </button>
+          {showCreateGroup && (
+            <form onSubmit={handleCreateGroup} data-testid="chat-create-group-form" className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+              <input
+                dir="auto"
+                value={groupTitleDraft}
+                onChange={(e) => {
+                  setGroupTitleDraft(e.target.value);
+                  setGroupCreateError(null);
+                }}
+                maxLength={80}
+                placeholder={isEn ? 'Group name' : 'اسم المجموعة'}
+                aria-label={isEn ? 'Group name' : 'اسم المجموعة'}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+              />
+              <p className="text-[10px] font-semibold text-slate-500">{isEn ? 'Select members' : 'اختر الأعضاء'}</p>
+              <div className="max-h-28 overflow-y-auto space-y-1">
+                {directory.filter((person) => person.userKey !== callerKey).map((person) => (
+                  <label key={person.userKey} className="flex items-center gap-2 rounded-lg px-2 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={groupMemberKeys.includes(person.userKey)}
+                      onChange={(e) => {
+                        setGroupMemberKeys((prev) => e.target.checked ? [...new Set([...prev, person.userKey])] : prev.filter((key) => key !== person.userKey));
+                        setGroupCreateError(null);
+                      }}
+                    />
+                    <span dir="auto" className="truncate">{person.operatorName}</span>
+                  </label>
+                ))}
+                {directory.filter((person) => person.userKey !== callerKey).length === 0 && (
+                  <p className="text-[10px] text-slate-400">{isEn ? 'No approved members found.' : 'لا يوجد أعضاء معتمدون لإضافتهم.'}</p>
+                )}
+              </div>
+              {groupCreateError && (
+                <div
+                  role="alert"
+                  data-testid="chat-create-group-error"
+                  aria-live="polite"
+                  className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/70 px-2.5 py-2 text-[11px] font-semibold text-rose-800 dark:text-rose-200 flex items-start gap-2 min-w-0"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <span className="min-w-0 break-words [overflow-wrap:anywhere]">{groupCreateError}</span>
+                </div>
+              )}
+              <button type="submit" disabled={creatingGroup || !groupTitleDraft.trim() || groupMemberKeys.length === 0} className="w-full rounded-lg community-gradient px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                {creatingGroup ? (isEn ? 'Creating…' : 'جارٍ الإنشاء…') : isEn ? 'Create group' : 'إنشاء المجموعة'}
+              </button>
+            </form>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-slate-200/45 dark:divide-slate-800/60">
@@ -614,7 +789,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                   key={c.peerKey}
                   type="button"
                   data-testid={`chat-contact-${c.peerKey}`}
-                  onClick={() => setSelectedPeerKey(c.peerKey)}
+                  onClick={() => selectConversation(c.peerKey)}
                   className={`w-full text-start px-3.5 py-3 flex items-center gap-3 transition-colors cursor-pointer ${
                     isSelected
                       ? 'bg-sky-500/12 dark:bg-sky-500/15'
@@ -630,20 +805,20 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                       />
                     ) : (
                       <div className="w-11 h-11 rounded-full bg-gradient-to-br from-sky-500 via-indigo-500 to-violet-500 text-white flex items-center justify-center text-xs font-bold shadow-xs">
-                        {getInitials(c.peerName)}
+                        {c.kind === 'group' ? <Users className="w-5 h-5" /> : getInitials(c.peerName)}
                       </div>
                     )}
-                    <span
+                    {c.kind !== 'group' && <span
                       title={onlineDot ? (isEn ? 'Recently active' : 'نشط مؤخراً') : (isEn ? 'Available' : 'متاح')}
                       className={`absolute bottom-0 ${isRtl ? 'left-0' : 'right-0'} w-3 h-3 rounded-full border-2 border-white dark:border-slate-900 ${
                         onlineDot ? 'bg-emerald-500' : 'bg-slate-400'
                       }`}
-                    />
+                    />}
                   </div>
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs sm:text-[13px] font-bold text-slate-900 dark:text-white truncate">
+                      <span dir="auto" className="text-xs sm:text-[13px] font-bold text-slate-900 dark:text-white truncate">
                         {c.peerName}
                       </span>
                       <span className="text-[10px] font-mono-num text-slate-400 dark:text-slate-500 shrink-0">
@@ -651,8 +826,10 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2 mt-0.5">
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {c.lastMessageText || formatPeerRoleOrPhoneHint(c.peerKey, c.peerBio, isEn)}
+                      <p dir="auto" className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {c.lastMessageText || (c.kind === 'group'
+                          ? `${c.participantCount || 0} ${isEn ? 'members' : 'أعضاء'}`
+                          : formatPeerRoleOrPhoneHint(c.peerKey, c.peerBio, isEn))}
                       </p>
                       {c.unreadCount > 0 && (
                         <span className="min-w-[19px] h-[19px] px-1 rounded-full community-gradient text-white text-[10px] font-bold flex items-center justify-center font-mono-num shrink-0">
@@ -696,7 +873,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
               <button
                 type="button"
                 data-testid="chat-mobile-back-btn"
-                onClick={() => setSelectedPeerKey(null)}
+                onClick={() => selectConversation(null)}
                 className="md:hidden p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label={isEn ? 'Back to chats' : 'رجوع للقائمة'}
               >
@@ -712,22 +889,24 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                   />
                 ) : (
                   <div className="w-10 h-10 rounded-full bg-gradient-to-br from-sky-500 via-indigo-500 to-violet-500 text-white flex items-center justify-center text-xs font-bold">
-                    {getInitials(activePeer.peerName)}
+                    {activePeer.kind === 'group' ? <Users className="w-5 h-5" /> : getInitials(activePeer.peerName)}
                   </div>
                 )}
-                <span
+                {activePeer.kind !== 'group' && <span
                   className={`absolute bottom-0 ${isRtl ? 'left-0' : 'right-0'} w-2.5 h-2.5 rounded-full border-2 border-white dark:border-slate-900 ${
                     isRecentlyActive(activePeer.updatedAt) ? 'bg-emerald-500' : 'bg-slate-400'
                   }`}
-                />
+                />}
               </div>
 
               <div className="min-w-0 flex-1">
-                <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                <h3 dir="auto" className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                   {activePeer.peerName}
                 </h3>
-                <p className="text-[11px] text-sky-700 dark:text-sky-400 truncate">
-                  {isRecentlyActive(activePeer.updatedAt)
+                <p dir="auto" className="text-[11px] text-sky-700 dark:text-sky-400 truncate">
+                  {activePeer.kind === 'group'
+                    ? `${activePeer.participantCount || 0} ${isEn ? 'members' : 'أعضاء'}`
+                    : isRecentlyActive(activePeer.updatedAt)
                     ? isEn
                       ? 'Active recently'
                       : 'نشط الآن'
@@ -806,7 +985,12 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                               : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700/80 rounded-bs-none'
                           }`}
                         >
-                          <p className="whitespace-pre-line break-words">{msg.text}</p>
+                          {msg.groupId && (
+                            <p className={`mb-1 text-[10px] font-bold ${isMine ? 'text-sky-100/90' : 'text-sky-700 dark:text-sky-300'}`}>
+                              {msg.senderName}
+                            </p>
+                          )}
+                          <p dir="auto" className="whitespace-pre-line break-words">{msg.text}</p>
                           <div
                             className={`mt-1 flex items-center justify-end gap-1 text-[10px] font-mono-num ${
                               isMine ? 'text-sky-100/90' : 'text-slate-400 dark:text-slate-400'
@@ -820,14 +1004,26 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                             </span>
                             {isMine && (
                               msg.status === 'pending' ? (
-                                <Clock className="w-3 h-3 text-amber-200" aria-label="pending" />
+                                <Clock className="w-3 h-3 text-amber-200" aria-label={isEn ? 'Pending' : 'قيد الإرسال'} />
                               ) : msg.status === 'read' ? (
-                                <CheckCheck className="w-3.5 h-3.5 text-sky-300" aria-label="read" />
+                                <CheckCheck className="w-3.5 h-3.5 text-sky-300" aria-label={isEn ? 'Read' : 'مقروءة'} />
                               ) : (
-                                <Check className="w-3.5 h-3.5 text-sky-100" aria-label="sent" />
+                                <Check className="w-3.5 h-3.5 text-sky-100" aria-label={isEn ? 'Sent' : 'مُرسلة'} />
                               )
                             )}
                           </div>
+                          {msg.status !== 'pending' && (
+                            <div className={`mt-1 flex items-center gap-2 text-[9px] ${isMine ? 'text-sky-100/80' : 'text-slate-400'}`}>
+                              <button type="button" data-testid={`chat-hide-me-${msg.id}`} onClick={() => void handleHideMessage(msg, 'me')} className="underline underline-offset-2">
+                                {isEn ? 'Hide for me' : 'حذف لديّ'}
+                              </button>
+                              {isMine && (
+                                <button type="button" data-testid={`chat-hide-everyone-${msg.id}`} onClick={() => void handleHideMessage(msg, 'everyone')} className="underline underline-offset-2">
+                                  {isEn ? 'Hide for everyone' : 'حذف لدى الجميع'}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </React.Fragment>
@@ -851,7 +1047,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSendError(null)}
-                  aria-label="إغلاق التنبيه"
+                  aria-label={isEn ? 'Close alert' : 'إغلاق التنبيه'}
                   className="p-1 rounded hover:bg-rose-200/60 dark:hover:bg-rose-900/60 shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -874,6 +1070,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                   if (sendError) setSendError(null);
                 }}
                 placeholder={isEn ? 'Type a message...' : 'اكتب رسالة...'}
+                dir="auto"
                 className="flex-1 min-h-[42px] rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
               />
               <button

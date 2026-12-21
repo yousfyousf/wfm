@@ -54,7 +54,7 @@ test('getStatus returns unconfigured state without calling Composio API when key
   assert.equal(status.userId, 'op_1');
   assert.equal(status.callbackUrl, 'https://app.run.app/api/composio/callback');
   assert.equal(status.connectedCount, 0);
-  assert.ok(status.toolkits.length >= 6);
+  assert.equal(status.toolkits.length, 3);
 });
 
 test('getStatus merges active connections and extra connected toolkits', async () => {
@@ -100,10 +100,10 @@ test('getStatus merges active connections and extra connected toolkits', async (
 
   const status = await client.getStatus({ userId: 'op_1' });
   assert.equal(status.configured, true);
-  assert.equal(status.connectedCount, 2);
+  assert.equal(status.connectedCount, 1);
   const gmail = status.toolkits.find((t) => t.slug === 'gmail');
-  assert.equal(gmail?.connected, true);
-  assert.equal(gmail?.connectedAccountId, 'ca_gmail_1');
+  assert.equal(gmail, undefined);
+  assert.equal(status.connectedAccounts.some((account) => account.toolkitSlug === 'gmail'), false);
   const slack = status.toolkits.find((t) => t.slug === 'slack');
   assert.equal(slack?.connected, false);
   assert.equal(slack?.authConfigId, 'ac_slack');
@@ -157,6 +157,136 @@ test('createConnectionLink auto-creates composio managed auth_config when absent
   assert.equal(linkBody.callback_url, 'https://app.run.app/api/composio/callback');
 });
 
+test('createConnectionLink verifies an explicit auth config belongs to the requested toolkit', async () => {
+  const mismatchedCalls: string[] = [];
+  const mismatchedClient = createComposioClient({
+    getEnv: () => ({ COMPOSIO_API_KEY: 'comp_test_secret', APP_URL: 'https://app.run.app' }),
+    fetchImpl: async (input) => {
+      const url = String(input);
+      mismatchedCalls.push(url);
+      if (url.includes('/auth_configs?toolkit_slug=slack')) {
+        return new Response(JSON.stringify({
+          items: [{ id: 'ac_google_123', toolkit: { slug: 'googlesheets' } }],
+        }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    },
+  });
+
+  const mismatched = await mismatchedClient.createConnectionLink({
+    toolkitSlug: 'slack',
+    authConfigId: 'ac_google_123',
+  });
+  assert.equal(mismatched.ok, false);
+  assert.match(mismatched.error || '', /لا يتبع للتطبيق المحدد/);
+  assert.equal(mismatchedCalls.some((url) => url.endsWith('/connected_accounts/link')), false);
+
+  const matchingClient = createComposioClient({
+    getEnv: () => ({ COMPOSIO_API_KEY: 'comp_test_secret', APP_URL: 'https://app.run.app' }),
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.includes('/auth_configs?toolkit_slug=slack')) {
+        return new Response(JSON.stringify({
+          items: [{ id: 'ac_slack_123', toolkit: { slug: 'slack' } }],
+        }), { status: 200 });
+      }
+      if (url.endsWith('/connected_accounts/link') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}'));
+        assert.equal(body.auth_config_id, 'ac_slack_123');
+        return new Response(JSON.stringify({ redirect_url: 'https://connect.example/slack' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+  const matching = await matchingClient.createConnectionLink({
+    toolkitSlug: 'slack',
+    authConfigId: 'ac_slack_123',
+  });
+  assert.equal(matching.ok, true);
+});
+
+test('Google toolkits are hidden and refused without changing connected accounts', async () => {
+  let calls = 0;
+  const client = createComposioClient({
+    getEnv: () => ({ COMPOSIO_API_KEY: 'comp_test_secret' }),
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response('{"items":[]}', { status: 200 });
+    },
+  });
+
+  const connect = await client.createConnectionLink({ toolkitSlug: 'googlesheets' });
+  const execute = await client.executeTool({ toolSlug: 'GOOGLEDRIVE_CREATE_FILE_FROM_TEXT' });
+  const listed = await client.listTools({ toolkitSlug: 'gmail' });
+
+  assert.equal(connect.ok, false);
+  assert.equal(execute.ok, false);
+  assert.equal(execute.statusCode, 403);
+  assert.deepEqual(listed.tools, []);
+  assert.equal(calls, 0);
+});
+
+test('executeTool enforces an empty server allowlist before calling Composio', async () => {
+  let calls = 0;
+  const client = createComposioClient({
+    getEnv: () => ({ COMPOSIO_API_KEY: 'comp_test_secret' }),
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response('{}', { status: 200 });
+    },
+  });
+
+  const result = await client.executeTool({
+    toolSlug: 'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL',
+    argumentsPayload: { channel: '#ops', text: 'not sent' },
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.statusCode, 403);
+  assert.equal(calls, 0);
+});
+
+test('listTools returns no tools and avoids provider discovery with an empty server allowlist', async () => {
+  let calls = 0;
+  const client = createComposioClient({
+    getEnv: () => ({ COMPOSIO_API_KEY: 'comp_test_secret' }),
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response('{"items":[]}', { status: 200 });
+    },
+  });
+
+  const result = await client.listTools();
+
+  assert.equal(result.configured, true);
+  assert.deepEqual(result.tools, []);
+  assert.equal(calls, 0);
+});
+
+test('listTools filters Google results returned by Composio while retaining Slack', async () => {
+  const client = createComposioClient({
+    getEnv: () => ({
+      COMPOSIO_API_KEY: 'comp_test_secret',
+      COMPOSIO_AI_ENABLED_TOOL_SLUGS: 'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL',
+    }),
+    fetchImpl: async (input) => {
+      if (!String(input).includes('/tools?')) return new Response('{}', { status: 404 });
+      return new Response(JSON.stringify({ items: [
+        { slug: 'GMAIL_SEND_EMAIL', toolkit_slug: 'gmail', name: 'Send Gmail' },
+        { slug: 'GOOGLESHEETS_BATCH_UPDATE', toolkit_slug: 'googlesheets', name: 'Update Sheet' },
+        { slug: 'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL', toolkit_slug: 'slack', name: 'Send Slack Message' },
+        { slug: 'NOTION_CREATE_NOTION_PAGE', toolkit_slug: 'notion', name: 'Create Notion Page' },
+      ] }), { status: 200 });
+    },
+  });
+
+  const result = await client.listTools();
+  assert.equal(result.tools.some((tool) => tool.toolkitSlug === 'gmail'), false);
+  assert.equal(result.tools.some((tool) => tool.toolkitSlug === 'googlesheets'), false);
+  assert.equal(result.tools.some((tool) => tool.toolkitSlug === 'slack'), true);
+  assert.equal(result.tools.some((tool) => tool.toolkitSlug === 'notion'), false);
+});
+
 test('disconnectAccount validates ID and executes DELETE request', async () => {
   let deletedUrl = '';
   const client = createComposioClient({
@@ -178,12 +308,15 @@ test('disconnectAccount validates ID and executes DELETE request', async () => {
 
 test('executeTool validates tool slug and forwards execution payload', async () => {
   const client = createComposioClient({
-    getEnv: () => ({ COMPOSIO_API_KEY: 'comp_test_secret' }),
+    getEnv: () => ({
+      COMPOSIO_API_KEY: 'comp_test_secret',
+      COMPOSIO_AI_ENABLED_TOOL_SLUGS: 'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL',
+    }),
     fetchImpl: async (input, init) => {
-      assert.ok(String(input).endsWith('/tools/execute/GMAIL_SEND_EMAIL'));
+      assert.ok(String(input).endsWith('/tools/execute/SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL'));
       const body = JSON.parse(String(init?.body || '{}'));
       assert.equal(body.user_id, 'op_1');
-      assert.equal(body.arguments.recipient_email, 'ops@example.com');
+      assert.equal(body.arguments.channel, '#ops');
       return new Response(
         JSON.stringify({ successful: true, data: { messageId: 'm_1' } }),
         { status: 200 }
@@ -195,11 +328,18 @@ test('executeTool validates tool slug and forwards execution payload', async () 
   assert.equal(invalid.ok, false);
   assert.equal(invalid.statusCode, 400);
 
+  const notAllowlisted = await client.executeTool({
+    toolSlug: 'NOTION_CREATE_NOTION_PAGE',
+    argumentsPayload: { title: 'must not be sent' },
+  });
+  assert.equal(notAllowlisted.ok, false);
+  assert.equal(notAllowlisted.statusCode, 403);
+
   const ok = await client.executeTool({
-    toolSlug: 'gmail_send_email',
+    toolSlug: 'slack_sends_a_message_to_a_slack_channel',
     userId: 'op_1',
-    argumentsPayload: { recipient_email: 'ops@example.com' },
+    argumentsPayload: { channel: '#ops', text: 'hello' },
   });
   assert.equal(ok.ok, true);
-  assert.equal(ok.toolSlug, 'GMAIL_SEND_EMAIL');
+  assert.equal(ok.toolSlug, 'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL');
 });

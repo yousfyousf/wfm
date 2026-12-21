@@ -43,6 +43,20 @@ test('does not leak raw English into the Arabic UI, and honors English UI', () =
   );
 });
 
+test('returns language-matched safe messages for raw transport errors in both UI languages', () => {
+  const arabicFallback = 'تعذر حفظ البلاغ. يرجى المحاولة مرة أخرى.';
+  const englishFallback = 'Could not save the report. Please try again.';
+  const raw = '[web] POST https://api.example.test/report?deviceId=secret NET_ERR';
+
+  const arabic = toUserFacingError(raw, arabicFallback, false);
+  const english = toUserFacingError(raw, englishFallback, true);
+
+  assert.equal(arabic, CONNECTION_ERROR_AR);
+  assert.equal(english, 'Could not connect to the server. Please try again later.');
+  assert.ok(!arabic.includes('api.example.test'));
+  assert.ok(!english.includes('api.example.test'));
+});
+
 test('caps overly long messages so banners cannot overflow', () => {
   const long = `خطأ ${'طويل '.repeat(120)}`;
   const shown = toUserFacingError(long, FALLBACK);

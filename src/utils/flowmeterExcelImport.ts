@@ -1,4 +1,5 @@
 import { loadExcelJS } from './exceljsLazy';
+import type { SupportedLanguage } from './i18n';
 import {
   FLOWMETER_MONTHLY_REGIONS,
   daysInMonth,
@@ -41,6 +42,40 @@ export interface FlowmeterImportPreview {
 export type FlowmeterImportResult =
   | { ok: true; preview: FlowmeterImportPreview }
   | { ok: false; error: string };
+
+/** Translate parser-owned messages for presentation; parsed data is unchanged. */
+export function translateFlowmeterImportMessage(message: string, language: SupportedLanguage): string {
+  if (language === 'ar') return message;
+  const exact: Record<string, string> = {
+    'الملف فارغ أو الورقة لا تحتوي على بيانات.': 'The file is empty or the worksheet contains no data.',
+    'لم أتعرف على بنية ملف القراءات: لا يوجد صف فيه أعمدة «قبل / بعد» لكل يوم. تأكد أن الملف من نفس نوع ملف قراءة الفلوميتر + الكمية.': 'Could not identify the readings layout: no row contains before/after columns for each day. Use a compatible flowmeter readings workbook.',
+    'وجدت أعمدة «قبل» دون أعمدة «بعد» مقابلة؛ بنية الملف غير مفهومة.': 'Before columns were found without matching after columns; the workbook layout is not recognized.',
+    'لم أجد تواريخ الأيام فوق أعمدة قبل/بعد، فلا يمكن تحديد شهر القراءات. تأكد أن صف التواريخ موجود كما في الملف المرجعي.': 'No dates were found above the before/after columns, so the readings month cannot be determined. Check that the date row is present.',
+    'تواريخ الأيام غير قابلة للقراءة؛ لا يمكن تحديد شهر القراءات.': 'The day dates could not be read, so the readings month cannot be determined.',
+    'لم أجد عمود اسم المدينة/المنطقة (CITY / اسم المدينة) في الملف.': 'Could not find the city/region name column (CITY / city name) in the workbook.',
+    'المناطق موجودة لكن لا توجد أي قراءات قبل/بعد قابلة للقراءة في الملف (قد تكون الصيغ بلا قيم مخزنة).': 'Regions were found, but no readable before/after values were present (formulas may not have cached values).',
+    'اختر ملف Excel بصيغة .xlsx من نفس نوع ملف قراءة الفلوميتر + الكمية.': 'Choose a compatible flowmeter readings Excel workbook in .xlsx format.',
+    'تعذر قراءة الملف؛ جرّب رفعه مرة أخرى.': 'Could not read the file. Try uploading it again.',
+    'هذا الملف بصيغة Excel القديمة (.xls) ولا يمكن قراءته مباشرة؛ افتحه في Excel واحفظه بصيغة .xlsx ثم ارفعه مرة أخرى.': 'This legacy Excel file (.xls) cannot be read directly. Open it in Excel, save it as .xlsx, and upload it again.',
+    'الملف لا يحتوي على أي ورقة بيانات.': 'The workbook contains no worksheets.',
+    'لم أتعرف على بنية ملف القراءات.': 'Could not identify the readings workbook layout.',
+    'تعذر فتح ملف Excel؛ تأكد أنه ملف .xlsx سليم غير محمي بكلمة مرور.': 'Could not open the Excel workbook. Make sure it is a valid, unpassword-protected .xlsx file.',
+  };
+  if (exact[message]) return exact[message];
+  let match = message.match(/^لم تطابق أي منطقة في الملف مناطق القالب الـ(\d+). تأكد أن أسماء المدن\/القرى كما في الملف المرجعي\.$/);
+  if (match) return `None of the ${match[1]} workbook regions matched this template. Check that city and village names match the reference workbook.`;
+  match = message.match(/^تم تجاهل (\d+) يوم من شهور أخرى؛ يُستورد شهر واحد في كل مرة \(([^)]+)\)\.$/);
+  if (match) return `Skipped ${match[1]} day(s) from other months; only one month is imported at a time (${match[2]}).`;
+  match = message.match(/^اليوم (.+) مكرر في الملف؛ اعتُمد آخر عمود له\.$/);
+  if (match) return `Day ${match[1]} appears more than once; the last column was used.`;
+  match = message.match(/^مناطق مكررة في الملف اعتُمد آخر صف لها: (.+)\.$/);
+  if (match) return `Duplicate regions were found; the last row was used for: ${match[1]}.`;
+  match = message.match(/^(\d+) قراءة ناقصة \(قبل فقط أو بعد فقط\) ستُستورد كما هي دون كمية حتى تُكملها\.$/);
+  if (match) return `${match[1]} partial reading(s) (before or after only) will be imported without a quantity until completed.`;
+  match = message.match(/^(\d+) قراءة سالبة \(بعد أقل من قبل\)؛ راجعها بعد الاستيراد\.$/);
+  if (match) return `${match[1]} negative reading(s) (after is lower than before); review them after import.`;
+  return message;
+}
 
 /** تطبيع نص للمطابقة: مسافات، همزات، ة/ه، ي/ى، تشكيل، علامات ترقيم، حالة الأحرف. */
 export function normalizeFlowmeterText(raw: unknown): string {

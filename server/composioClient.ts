@@ -2,6 +2,7 @@ export interface ComposioEnv {
   COMPOSIO_API_KEY?: string;
   COMPOSIO_DEFAULT_USER_ID?: string;
   APP_URL?: string;
+  COMPOSIO_AI_ENABLED_TOOL_SLUGS?: string;
 }
 
 export interface ComposioAuthConfigItem {
@@ -73,38 +74,6 @@ export const CURATED_COMPOSIO_TOOLKITS: Array<
   Omit<ComposioToolkitSummary, 'connected' | 'connectedAccountId' | 'connectionStatus' | 'authConfigId'>
 > = [
   {
-    slug: 'googlesheets',
-    name: 'Google Sheets',
-    nameAr: 'جداول جوجل (Google Sheets)',
-    descriptionAr: 'تصدير ومزامنة جداول البلاغات الميدانية مباشرة إلى جداول البيانات.',
-    category: 'storage',
-    suggestedToolSlug: 'GOOGLESHEETS_BATCH_UPDATE',
-  },
-  {
-    slug: 'googledrive',
-    name: 'Google Drive',
-    nameAr: 'جوجل درايف (Google Drive)',
-    descriptionAr: 'رفع تقارير البلاغات والنسخ الاحتياطية كملفات منظمة على السحابة.',
-    category: 'storage',
-    suggestedToolSlug: 'GOOGLEDRIVE_CREATE_FILE_FROM_TEXT',
-  },
-  {
-    slug: 'gmail',
-    name: 'Gmail',
-    nameAr: 'البريد الإلكتروني (Gmail)',
-    descriptionAr: 'إرسال ملخصات البلاغات والتنبيهات اليومية للمشرفين عبر البريد.',
-    category: 'communication',
-    suggestedToolSlug: 'GMAIL_SEND_EMAIL',
-  },
-  {
-    slug: 'googlecalendar',
-    name: 'Google Calendar',
-    nameAr: 'تقويم جوجل (Google Calendar)',
-    descriptionAr: 'جدولة مواعيد المتابعة ومراجعة البلاغات المتأخرة في تقويمك.',
-    category: 'productivity',
-    suggestedToolSlug: 'GOOGLECALENDAR_CREATE_EVENT',
-  },
-  {
     slug: 'slack',
     name: 'Slack',
     nameAr: 'سلاك (Slack)',
@@ -142,60 +111,6 @@ export interface ComposioToolCatalogItem {
 
 export const CURATED_COMPOSIO_TOOLS: ComposioToolCatalogItem[] = [
   {
-    slug: 'GMAIL_SEND_EMAIL',
-    toolkitSlug: 'gmail',
-    name: 'Send Email (Gmail)',
-    nameAr: 'إرسال بريد إلكتروني عبر Gmail',
-    description: 'Send field report summaries and delay alerts directly to supervisors.',
-    descriptionAr: 'إرسال ملخصات البلاغات اليومية وتنبيهات التأخير مباشرة عبر البريد.',
-    category: 'email',
-  },
-  {
-    slug: 'GMAIL_FETCH_EMAILS',
-    toolkitSlug: 'gmail',
-    name: 'Fetch Emails (Gmail)',
-    nameAr: 'قراءة رسائل البريد الواردة',
-    description: 'Search and read incoming operational emails.',
-    descriptionAr: 'البحث في رسائل البريد الواردة وقراءة متابعات المقاولين.',
-    category: 'email',
-  },
-  {
-    slug: 'GOOGLECALENDAR_CREATE_EVENT',
-    toolkitSlug: 'googlecalendar',
-    name: 'Create Calendar Event',
-    nameAr: 'إنشاء موعد متابعة في التقويم',
-    description: 'Schedule follow-up meetings for delayed field work orders.',
-    descriptionAr: 'جدولة مواعيد متابعة للبلاغات المتجاوزة لمدة 15 دقيقة في تقويم جوجل.',
-    category: 'calendar',
-  },
-  {
-    slug: 'GOOGLECALENDAR_LIST_EVENTS',
-    toolkitSlug: 'googlecalendar',
-    name: 'List Calendar Events',
-    nameAr: 'عرض المواعيد القادمة في التقويم',
-    description: 'Inspect upcoming field schedule and review meetings.',
-    descriptionAr: 'استعراض المواعيد المجدولة لاجتماعات المتابعة الميدانية.',
-    category: 'calendar',
-  },
-  {
-    slug: 'GOOGLESHEETS_BATCH_UPDATE',
-    toolkitSlug: 'googlesheets',
-    name: 'Update Google Sheet Rows',
-    nameAr: 'تحديث صفوف جداول جوجل (Sheets)',
-    description: 'Append or update field reports directly in Google Sheets.',
-    descriptionAr: 'تحديث وإضافة سجلات البلاغات وأوامر العمل داخل جداول جوجل.',
-    category: 'storage',
-  },
-  {
-    slug: 'GOOGLEDRIVE_CREATE_FILE_FROM_TEXT',
-    toolkitSlug: 'googledrive',
-    name: 'Save Report File to Drive',
-    nameAr: 'حفظ ملف ملخص في جوجل درايف',
-    description: 'Create formatted text/report files directly in Google Drive.',
-    descriptionAr: 'إنشاء وحفظ ملفات تقارير البلاغات مباشرة على جوجل درايف الخاص بالمستخدم.',
-    category: 'storage',
-  },
-  {
     slug: 'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL',
     toolkitSlug: 'slack',
     name: 'Send Slack Channel Message',
@@ -223,6 +138,47 @@ export const CURATED_COMPOSIO_TOOLS: ComposioToolCatalogItem[] = [
     category: 'dev',
   },
 ];
+
+const APP_OWNED_TOOL_SLUGS = new Set(
+  CURATED_COMPOSIO_TOOLS.map((tool) => tool.slug.trim().toUpperCase())
+);
+
+function normalizeAppOwnedToolSlugs(input: unknown): string[] {
+  const values = Array.isArray(input) ? input : typeof input === 'string' ? input.split(',') : [];
+  return Array.from(
+    new Set(
+      values
+        .map((value) => String(value || '').trim().toUpperCase())
+        .filter((slug) => /^[A-Z0-9][A-Z0-9_]{1,127}$/.test(slug) && APP_OWNED_TOOL_SLUGS.has(slug))
+    )
+  );
+}
+
+/** The server allowlist is the upper bound; browser preferences can only narrow it. */
+export function resolveTrustedComposioAiToolSlugs(
+  serverAllowlist: unknown,
+  clientSelection: unknown
+): string[] {
+  const serverEnabled = new Set(normalizeAppOwnedToolSlugs(serverAllowlist));
+  return normalizeAppOwnedToolSlugs(clientSelection).filter((slug) => serverEnabled.has(slug));
+}
+
+export function resolveTrustedComposioToolSlug(
+  serverAllowlist: unknown,
+  requestedSlug: unknown
+): string | null {
+  return resolveTrustedComposioAiToolSlugs(serverAllowlist, [requestedSlug])[0] || null;
+}
+
+function isGoogleToolkitSlug(slug?: string): boolean {
+  const normalized = String(slug || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return normalized.startsWith('gmail') || normalized.startsWith('google');
+}
+
+function isGoogleToolSlug(slug?: string): boolean {
+  const normalized = String(slug || '').toUpperCase();
+  return normalized.startsWith('GOOGLE') || normalized.startsWith('GMAIL');
+}
 
 export function sanitizeToolkitSlug(raw?: string): string {
   const cleaned = String(raw || '')
@@ -480,10 +436,12 @@ export function createComposioClient(deps?: {
 
     const connectedAccounts = rawAccounts
       .map(normalizeConnectedAccountItem)
-      .filter((x): x is ComposioConnectedAccountItem => Boolean(x));
+      .filter((x): x is ComposioConnectedAccountItem => Boolean(x))
+      .filter((x) => !isGoogleToolkitSlug(x.toolkitSlug));
     const authConfigs = rawConfigs
       .map(normalizeAuthConfigItem)
-      .filter((x): x is ComposioAuthConfigItem => Boolean(x));
+      .filter((x): x is ComposioAuthConfigItem => Boolean(x))
+      .filter((x) => !isGoogleToolkitSlug(x.toolkitSlug));
 
     const toolkits = buildToolkitSummaries(connectedAccounts, authConfigs);
     const connectedCount = connectedAccounts.filter(
@@ -507,7 +465,24 @@ export function createComposioClient(deps?: {
     explicitAuthConfigId?: string
   ): Promise<{ id?: string; error?: string }> => {
     const cleanExplicit = sanitizeComposioId(explicitAuthConfigId);
-    if (cleanExplicit) return { id: cleanExplicit };
+    if (cleanExplicit) {
+      const explicitRes = await requestJson(
+        `/auth_configs?toolkit_slug=${encodeURIComponent(toolkitSlug)}&limit=100`
+      );
+      if (!explicitRes.ok) {
+        return { error: 'تعذر التحقق من أن إعداد المصادقة تابع للتطبيق المحدد.' };
+      }
+      const explicitItems = Array.isArray((explicitRes.data as { items?: unknown[] })?.items)
+        ? (explicitRes.data as { items: Record<string, unknown>[] }).items
+        : [];
+      const matchingConfig = explicitItems
+        .map(normalizeAuthConfigItem)
+        .find((item) => item?.id === cleanExplicit);
+      if (!matchingConfig || (matchingConfig.toolkitSlug && matchingConfig.toolkitSlug !== toolkitSlug)) {
+        return { error: 'معرّف إعداد المصادقة لا يتبع للتطبيق المحدد.' };
+      }
+      return { id: matchingConfig.id };
+    }
 
     const listRes = await requestJson(
       `/auth_configs?toolkit_slug=${encodeURIComponent(toolkitSlug)}&limit=20`
@@ -575,6 +550,14 @@ export function createComposioClient(deps?: {
         configured: Boolean(apiKey),
         toolkitSlug: String(params.toolkitSlug || ''),
         error: 'معرّف التطبيق (Toolkit Slug) غير صالح.',
+      };
+    }
+    if (isGoogleToolkitSlug(toolkitSlug)) {
+      return {
+        ok: false,
+        configured: Boolean(getApiKey()),
+        toolkitSlug,
+        error: 'تكاملات Google متوقفة مؤقتاً بعد تعذر التحقق من ربط الحساب.',
       };
     }
     if (!apiKey) {
@@ -678,6 +661,23 @@ export function createComposioClient(deps?: {
         error: 'اسم الأداة (Tool Slug) غير صالح.',
       };
     }
+    if (isGoogleToolSlug(toolSlug)) {
+      return {
+        ok: false,
+        toolSlug,
+        statusCode: 403,
+        error: 'أدوات Google متوقفة مؤقتاً بعد تعذر التحقق من ربط الحساب.',
+      };
+    }
+
+    if (!resolveTrustedComposioToolSlug(getEnv().COMPOSIO_AI_ENABLED_TOOL_SLUGS, toolSlug)) {
+      return {
+        ok: false,
+        toolSlug,
+        statusCode: 403,
+        error: 'أداة Composio غير موجودة في قائمة السماح الخادمية.',
+      };
+    }
 
     if (!getApiKey()) {
       return {
@@ -756,8 +756,17 @@ export function createComposioClient(deps?: {
     const filterToolkit = sanitizeToolkitSlug(params?.toolkitSlug);
     const searchQ = String(params?.search || '').trim().toLowerCase();
     const limit = Math.min(Math.max(Number(params?.limit) || 30, 1), 100);
+    const serverAllowedToolSlugs = new Set(
+      resolveTrustedComposioAiToolSlugs(
+        getEnv().COMPOSIO_AI_ENABLED_TOOL_SLUGS,
+        CURATED_COMPOSIO_TOOLS.map((tool) => tool.slug)
+      )
+    );
 
-    const curatedFiltered = CURATED_COMPOSIO_TOOLS.filter((t) => {
+    const curatedFiltered = isGoogleToolkitSlug(filterToolkit)
+      ? []
+      : CURATED_COMPOSIO_TOOLS.filter((t) => {
+      if (!serverAllowedToolSlugs.has(t.slug)) return false;
       if (filterToolkit && t.toolkitSlug !== filterToolkit) return false;
       if (!searchQ) return true;
       return (
@@ -768,7 +777,15 @@ export function createComposioClient(deps?: {
         t.descriptionAr.toLowerCase().includes(searchQ) ||
         t.toolkitSlug.toLowerCase().includes(searchQ)
       );
-    });
+      });
+
+    if (isGoogleToolkitSlug(filterToolkit)) {
+      return { ok: true, configured: Boolean(getApiKey()), tools: [] };
+    }
+
+    if (!serverAllowedToolSlugs.size) {
+      return { ok: true, configured: Boolean(getApiKey()), tools: [] };
+    }
 
     if (!getApiKey()) {
       return {
@@ -801,7 +818,7 @@ export function createComposioClient(deps?: {
 
     for (const raw of rawItems) {
       const slug = sanitizeToolSlug(typeof raw.slug === 'string' ? raw.slug : '');
-      if (!slug || seen.has(slug)) continue;
+      if (!slug || seen.has(slug) || !serverAllowedToolSlugs.has(slug)) continue;
       seen.add(slug);
       const toolkitObj =
         raw.toolkit && typeof raw.toolkit === 'object'
@@ -812,7 +829,7 @@ export function createComposioClient(deps?: {
           (typeof raw.toolkit_slug === 'string' && raw.toolkit_slug) ||
           slug.split('_')[0]
       );
-      if (!tk) continue;
+      if (!tk || isGoogleToolkitSlug(tk) || isGoogleToolSlug(slug)) continue;
       const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : slug;
       const desc =
         typeof raw.description === 'string' && raw.description.trim()

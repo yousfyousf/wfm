@@ -66,7 +66,7 @@ async function postVision<T>(apiPath: string, file: File | Blob): Promise<T | nu
           'X-Requested-With': 'XMLHttpRequest',
           ...getCachedOperatorTokenHeader(),
         },
-        body: JSON.stringify({ imageDataUrl }),
+        body: JSON.stringify({ imageDataUrl, cloudConsent: true }),
         signal: AbortSignal.timeout(20_000),
       });
       const data = (await resp.json().catch(() => null)) as
@@ -90,7 +90,7 @@ async function postVision<T>(apiPath: string, file: File | Blob): Promise<T | nu
               'X-Requested-With': 'XMLHttpRequest',
               'X-Operator-Token': fresh,
             },
-            body: JSON.stringify({ imageDataUrl }),
+            body: JSON.stringify({ imageDataUrl, cloudConsent: true }),
             signal: AbortSignal.timeout(20_000),
           }).catch(() => null);
           const retryData = retry
@@ -120,8 +120,13 @@ async function postVision<T>(apiPath: string, file: File | Blob): Promise<T | nu
 
 /** Meter number (8 digits) + stamped GPS via server Gemini, or null. */
 export async function readMeterWithGemini(
-  file: File | Blob
+  file: File | Blob,
+  consent?: { approved: true },
 ): Promise<GeminiMeterReading | null> {
+  if (consent?.approved !== true) {
+    lastGeminiError = 'تتطلب القراءة السحابية موافقة منفصلة على إرسال هذه الصورة.';
+    return null;
+  }
   const ex = await postVision<GeminiMeterReading>('/api/meter/extract-number', file);
   if (!ex) return null;
   const digits = String(ex.meterNumber ?? '').replace(/\D/g, '');
@@ -130,8 +135,13 @@ export async function readMeterWithGemini(
 
 /** Flowmeter cumulative total via server Gemini, or null. */
 export async function readFlowmeterWithGemini(
-  file: File | Blob
+  file: File | Blob,
+  consent?: { approved: true },
 ): Promise<GeminiFlowmeterReading | null> {
+  if (consent?.approved !== true) {
+    lastGeminiError = 'تتطلب القراءة السحابية موافقة منفصلة على إرسال هذه الصورة.';
+    return null;
+  }
   const ex = await postVision<GeminiFlowmeterReading & { reading: number | null }>(
     '/api/flowmeter/extract-reading',
     file

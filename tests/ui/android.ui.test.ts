@@ -52,7 +52,7 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
       expect(indexCss).toContain('@media (pointer: coarse), (hover: none), (max-width: 767px)');
       expect(indexCss).toContain('cursor: auto !important');
 
-      // Cursor panel inside mobile Settings acknowledges touch exclusion
+      // Cursor customization is no longer exposed in Settings on any platform.
       const settingsHtml = renderToString(
         React.createElement(AppearanceModal, {
           isOpen: true,
@@ -66,7 +66,7 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
           onClose: () => {},
         })
       );
-      expect(settingsHtml).toContain('مُتجاهَل تلقائياً على شاشات اللمس والأندرويد');
+      expect(settingsHtml).not.toContain('data-testid="cursor-settings-panel"');
     });
   });
 
@@ -265,8 +265,9 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
       );
       expect(loginModalHtml).toContain('data-testid="dashboard-direct-login-modal"');
       expect(loginModalHtml).toContain('data-testid="dashboard-role-separation-notice"');
-      expect(loginModalHtml).toContain('data-testid="direct-login-mode-otp"');
-      expect(loginModalHtml).not.toContain('data-testid="direct-login-mode-request"');
+      expect(loginModalHtml).toContain('data-testid="direct-login-password-form"');
+      expect(loginModalHtml).toContain('data-testid="direct-dashboard-password-btn"');
+      expect(loginModalHtml).not.toContain('data-testid="direct-login-owner-otp-request-form"');
 
       const settingsWithDashboardHtml = renderToString(
         React.createElement(OneDriveSettingsModal, {
@@ -393,4 +394,3 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
     });
   });
 });
-

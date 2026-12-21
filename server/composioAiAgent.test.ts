@@ -5,6 +5,11 @@ import {
   createComposioAiAgent,
   type CompactFieldReportInput,
 } from './composioAiAgent';
+import {
+  CURATED_COMPOSIO_TOOLS,
+  resolveTrustedComposioAiToolSlugs,
+  resolveTrustedComposioToolSlug,
+} from './composioClient';
 
 const SAMPLE_REPORTS: CompactFieldReportInput[] = [
   {
@@ -102,4 +107,179 @@ test('createComposioAiAgent validates empty query input with HTTP 400', async ()
 
   assert.equal(res.ok, false);
   assert.equal(res.statusCode, 400);
+});
+
+test('resolveTrustedComposioAiToolSlugs rejects client attempts to expand the server allowlist', () => {
+  assert.deepEqual(
+    resolveTrustedComposioAiToolSlugs(
+      'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL,UNLISTED_TOOL',
+      ['SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL', 'GITHUB_GET_THE_AUTHENTICATED_USER', 'UNLISTED_TOOL']
+    ),
+    ['SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL']
+  );
+  assert.deepEqual(
+    resolveTrustedComposioAiToolSlugs('GMAIL_SEND_EMAIL', ['SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL']),
+    []
+  );
+});
+
+test('manual execution policy accepts only curated tools explicitly enabled by the server', () => {
+  const serverAllowlist =
+    'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL,GITHUB_GET_THE_AUTHENTICATED_USER';
+  assert.equal(
+    resolveTrustedComposioToolSlug(serverAllowlist, 'slack_sends_a_message_to_a_slack_channel'),
+    'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL'
+  );
+  assert.equal(
+    resolveTrustedComposioToolSlug(serverAllowlist, 'NOTION_CREATE_NOTION_PAGE'),
+    null
+  );
+  assert.equal(
+    resolveTrustedComposioToolSlug('', 'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL'),
+    null
+  );
+  assert.equal(resolveTrustedComposioToolSlug(serverAllowlist, 'GMAIL_SEND_EMAIL'), null);
+  assert.equal(resolveTrustedComposioToolSlug(serverAllowlist, 'SLACK/DELETE'), null);
+});
+
+test('catalogue slugs are explicit and an empty server allowlist disables all Composio AI tools', () => {
+  const curatedSlugs = CURATED_COMPOSIO_TOOLS.map((tool) => tool.slug);
+  assert.deepEqual(curatedSlugs, [
+    'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL',
+    'NOTION_CREATE_NOTION_PAGE',
+    'GITHUB_GET_THE_AUTHENTICATED_USER',
+  ]);
+  assert.deepEqual(resolveTrustedComposioAiToolSlugs('', curatedSlugs), []);
+  assert.deepEqual(resolveTrustedComposioAiToolSlugs(undefined, curatedSlugs), []);
+});
+
+test('empty server allowlist blocks execution even when the browser selects a curated tool', async () => {
+  let executeCalls = 0;
+  let generateCalls = 0;
+  const trustedEnabledToolSlugs = resolveTrustedComposioAiToolSlugs('', ['GMAIL_SEND_EMAIL']);
+  const agent = createComposioAiAgent({
+    composioClient: {
+      executeTool: async ({ toolSlug }) => {
+        executeCalls += 1;
+        return { ok: true, toolSlug, data: {} };
+      },
+    },
+    getGeminiKey: () => 'local-test-key',
+    generateContent: async () => {
+      generateCalls += 1;
+      if (generateCalls === 1) {
+        return {
+          functionCalls: [
+            {
+              id: 'call-disabled-by-empty-server-config',
+              name: 'execute_composio_automation_tool',
+              args: {
+                toolSlug: 'GMAIL_SEND_EMAIL',
+                argumentsJson: '{"recipient_email":"ops@example.com"}',
+              },
+            },
+          ],
+          candidates: [{ content: { role: 'model', parts: [] } }],
+        };
+      }
+      return { text: 'التنفيذ معطّل.' };
+    },
+  });
+
+  const result = await agent.runNaturalLanguageQuery({
+    query: 'أرسل البريد',
+    trustedEnabledToolSlugs,
+  });
+  assert.equal(executeCalls, 0);
+  assert.equal(result.executedTools.length, 1);
+  assert.equal(result.executedTools[0].ok, false);
+  assert.match(result.executedTools[0].details, /غير مفعّلة/);
+});
+
+test('createComposioAiAgent rejects a model-requested Composio slug that is not enabled', async () => {
+  let executeCalls = 0;
+  let generateCalls = 0;
+  const agent = createComposioAiAgent({
+    composioClient: {
+      executeTool: async ({ toolSlug }) => {
+        executeCalls += 1;
+        return { ok: true, toolSlug, data: {} };
+      },
+    },
+    getGeminiKey: () => 'local-test-key',
+    generateContent: async () => {
+      generateCalls += 1;
+      if (generateCalls === 1) {
+        return {
+          functionCalls: [
+            {
+              id: 'call-disabled',
+              name: 'execute_composio_automation_tool',
+              args: {
+                toolSlug: 'GMAIL_SEND_EMAIL',
+                argumentsJson: '{"recipient_email":"ops@example.com"}',
+              },
+            },
+          ],
+          candidates: [{ content: { role: 'model', parts: [] } }],
+        };
+      }
+      return { text: 'لم يتم التنفيذ لأن الأداة غير مفعّلة.' };
+    },
+  });
+
+  const result = await agent.runNaturalLanguageQuery({
+    query: 'أرسل البريد',
+    trustedEnabledToolSlugs: ['GOOGLECALENDAR_CREATE_EVENT'],
+  });
+
+  assert.equal(executeCalls, 0);
+  assert.equal(result.ok, true);
+  assert.equal(result.executedTools.length, 1);
+  assert.equal(result.executedTools[0].toolName, 'GMAIL_SEND_EMAIL');
+  assert.equal(result.executedTools[0].ok, false);
+  assert.match(result.executedTools[0].details, /غير مفعّلة/);
+});
+
+test('createComposioAiAgent executes a Composio slug present in the enabled allowlist', async () => {
+  const executedSlugs: string[] = [];
+  let generateCalls = 0;
+  const agent = createComposioAiAgent({
+    composioClient: {
+      executeTool: async ({ toolSlug }) => {
+        executedSlugs.push(toolSlug);
+        return { ok: true, toolSlug, data: {} };
+      },
+    },
+    getGeminiKey: () => 'local-test-key',
+    generateContent: async () => {
+      generateCalls += 1;
+      if (generateCalls === 1) {
+        return {
+          functionCalls: [
+            {
+              id: 'call-enabled',
+              name: 'execute_composio_automation_tool',
+              args: {
+                toolSlug: 'slack_sends_a_message_to_a_slack_channel',
+                argumentsJson: '{"channel":"#ops","text":"hello"}',
+              },
+            },
+          ],
+          candidates: [{ content: { role: 'model', parts: [] } }],
+        };
+      }
+      return { text: 'تم الإرسال.' };
+    },
+  });
+
+  const result = await agent.runNaturalLanguageQuery({
+    query: 'أرسل رسالة إلى Slack',
+    trustedEnabledToolSlugs: ['SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL'],
+  });
+
+  assert.deepEqual(executedSlugs, ['SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL']);
+  assert.equal(result.ok, true);
+  assert.equal(result.executedTools.length, 1);
+  assert.equal(result.executedTools[0].ok, true);
 });

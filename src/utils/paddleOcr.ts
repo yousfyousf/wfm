@@ -48,6 +48,9 @@ const CHAR_BY_INDEX: Record<number, string> = {
   1217: 'S', 4381: 'E', 3589: 'N', 5033: 'W', 4741: 'O', 1381: 'T',
   4731: 'Q', 4244: 'C', 1310: 'P', 1221: 'A', 1220: 'D', 425: 'H',
   1218: 'Y', 5127: 'R', 4497: 'U', 3587: 'I', 3506: 'L', 3639: 'M',
+  // ppocr_keys_v1, 1-based after CTC blank: retain the multiplier
+  // and lowercase unit instead of replacing them with placeholders.
+  5200: 'X', 2993: 'x', 5086: '×', 5233: 'm',
   6624: ' ',
 };
 

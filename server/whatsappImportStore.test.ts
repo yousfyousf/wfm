@@ -62,6 +62,40 @@ test('import store dedupes by message id and tracks health/status', () => {
   assert.equal(store.health(true).imported, 1);
 });
 
+test('webhook retry after durable failure saves one message before acknowledging duplicate delivery', async () => {
+  let saves = 0;
+  let durableItems: unknown = null;
+  const adapter = {
+    loadCollection: async () => durableItems,
+    save: async (_collection: string, value: unknown) => {
+      saves += 1;
+      if (saves <= 2) throw new Error('durable unavailable');
+      durableItems = JSON.parse(JSON.stringify(value));
+    },
+  } as unknown as import('./socialStore.js').SocialDurableAdapter;
+  const store = createWhatsAppImportStore({ durableAdapter: adapter });
+  const message = {
+    messageId: 'wamid.retry-1',
+    from: '966500000001',
+    senderName: 'أحمد',
+    text: 'بلاغ واحد',
+  };
+
+  assert.equal(store.addMessages([message]).added, 1);
+  await assert.rejects(store.flushPersistence(), /durable unavailable/);
+
+  await store.refreshFromDurable(true);
+  const retry = store.addMessages([message]);
+  assert.equal(retry.added, 0);
+  assert.equal(retry.duplicates, 1);
+  await store.flushPersistence();
+  assert.equal(saves, 3);
+
+  const reloaded = createWhatsAppImportStore({ durableAdapter: adapter });
+  await reloaded.refreshFromDurable(true);
+  assert.equal(reloaded.list().filter((item) => item.messageId === message.messageId).length, 1);
+});
+
 test('settings sanitize keeps digit-only phone numbers', () => {
   const settings = sanitizeWhatsAppSettings({
     alertPhone: '+966 55-000 0001',

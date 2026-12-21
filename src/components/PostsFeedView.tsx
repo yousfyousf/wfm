@@ -45,11 +45,13 @@ import {
   SocialPostComment,
   SocialPostItem,
   SocialPostVideo,
+  translateCommunityPost,
   togglePostLike,
   updateSocialPost,
   uploadVideoRendition,
 } from '../utils/socialClient';
 import { mergeFirstPage } from '../utils/feedMerge';
+import { createKeyedCommunityRequestGeneration } from '../utils/communityRequestGeneration';
 import { formatBytes, formatDuration } from '../utils/videoQuality';
 import type { TranscodeResult } from '../utils/videoTranscode';
 
@@ -63,7 +65,7 @@ const CommunityVideoPlayer = lazy(() =>
 // could fail/stall on weak networks, leaving only the Sudoku card visible.
 import { CommunityGamesPanel } from './CommunityGames';
 import { playInteractionSound } from '../utils/interactionSounds';
-import { createAdaptivePoller } from '../utils/adaptiveSync';
+import { createAdaptivePoller, socialPollIntervalMs } from '../utils/adaptiveSync';
 import {
   WELCOME_PINNED_POST_ID,
   rememberPinnedPostDeletion,
@@ -76,9 +78,16 @@ const CommunityNotesView = lazy(() =>
   import('./CommunityNotesView').then((m) => ({ default: m.CommunityNotesView }))
 );
 import { containsProfanity } from '../utils/profanityFilter';
-import { getOrCreateDeviceId } from '../utils/telemetrySync';
+import { getNetworkQualitySnapshot, getOrCreateDeviceId } from '../utils/telemetrySync';
 import { toUserFacingError } from '../utils/userFacingError';
+import { toProviderFacingError } from '../utils/providerError';
 import { useLanguage } from '../utils/i18n';
+import { communityTranslationErrorMessage } from '../utils/communityTranslationErrors';
+import {
+  resolveCommunityPostTranslationDisplay,
+  withCommunityPostTranslation,
+  type CommunityPostTranslationCache,
+} from '../utils/communityPostTranslationView';
 import {
   setLastSyncError,
   subscribeOutboxStatus,
@@ -96,6 +105,7 @@ interface PostsFeedViewProps {
   /** Controlled section (App owns it so nav/notifications can deep-link). */
   section?: CommunitySectionId;
   onSectionChange?: (section: CommunitySectionId) => void;
+  onPostsSeen?: (posts: Array<Pick<SocialPostItem, 'id' | 'createdAt'>>) => void;
   /** Legacy tab switch; kept for callers that still think in tabs. */
   onNavigateCommunity?: (tab: CommunityTabId) => void;
   unreadChatCount?: number;
@@ -133,6 +143,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
   isOwner,
   section: controlledSection,
   onSectionChange,
+  onPostsSeen,
   onNavigateCommunity,
   unreadChatCount = 0,
   onUnreadChatChange,
@@ -150,6 +161,11 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
 
   const [myUserKey, setMyUserKey] = useState<string>('');
   const [posts, setPosts] = useState<SocialPostItem[]>([]);
+  const [postTranslationCache, setPostTranslationCache] = useState<CommunityPostTranslationCache>({});
+  const [visiblePostTranslations, setVisiblePostTranslations] = useState<Record<string, boolean>>({});
+  const [translationDisclosurePostId, setTranslationDisclosurePostId] = useState<string | null>(null);
+  const [translatingPostId, setTranslatingPostId] = useState<string | null>(null);
+  const [translationErrorsByPost, setTranslationErrorsByPost] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -169,6 +185,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
   const [outboxStatus, setOutboxStatus] = useState<OutboxStatusSnapshot | null>(null);
   const prevPostsQueuedRef = useRef<number>(loadPostsOfflineOutbox().length);
   const publishLockRef = useRef(false);
+  const postsSeenInViewRef = useRef<Set<string>>(new Set());
 
   // Pagination (real server cursor) + Shorts + games + video attach state
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -221,7 +238,11 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
         setMyUserKey(meRes.profile.userKey);
       }
       if (feedRes.ok) {
-        setPosts(feedRes.posts);
+        // A manual refresh fetches only the newest page; keep older pages the
+        // user already loaded, just like the background poller does.
+        setPosts((prev) =>
+          mergeFirstPage(prev, feedRes.posts, { authoritativeEmpty: feedRes.isAuthoritativeEmpty })
+        );
         setNextCursor(feedRes.nextCursor);
         setHasMore(feedRes.hasMore);
         setTotalPosts(feedRes.total);
@@ -255,10 +276,13 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
   // Live sync: silently refresh the feed so other users' posts and owner
   // deletions appear without a manual reload/update.
   useEffect(() => {
-    // Adaptive polling: 20s when healthy, exponential backoff to 2min on
-    // failures, paused while hidden/offline. Background failures stay
+    // Active feed refresh: 5s on a normal network, 10s on a weak one, with
+    // exponential backoff to 2min on failures. Background failures stay
     // silent — the calm badge says «سيُزامن لاحقاً» instead of an error.
-    const poller = createAdaptivePoller(20_000);
+    const pollIntervalMs = socialPollIntervalMs(
+      getNetworkQualitySnapshot().recommendedPollIntervalMs
+    );
+    const poller = createAdaptivePoller(pollIntervalMs);
     let timer = 0;
     let cancelled = false;
     const schedule = (delayMs: number) => {
@@ -267,7 +291,6 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
     const tick = async () => {
       if (cancelled) return;
       if (document.visibilityState !== 'visible' || navigator.onLine === false) {
-        schedule(20_000);
         return;
       }
       let ok = false;
@@ -275,7 +298,9 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
         const res = await fetchPostsPage({ limit: 10 });
         ok = res.ok;
         if (res.ok) {
-          setPosts((prev) => mergeFirstPage(prev, res.posts));
+          setPosts((prev) =>
+            mergeFirstPage(prev, res.posts, { authoritativeEmpty: res.isAuthoritativeEmpty })
+          );
           setTotalPosts(res.total);
         }
       } catch {
@@ -283,17 +308,20 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
       }
       if (!cancelled) schedule(poller.nextDelayMs(ok));
     };
-    schedule(20_000);
-    const onOnline = () => {
+    schedule(pollIntervalMs);
+    const resume = () => {
+      if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
       poller.reset();
       window.clearTimeout(timer);
       schedule(500);
     };
-    window.addEventListener('online', onOnline);
+    window.addEventListener('online', resume);
+    document.addEventListener('visibilitychange', resume);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
-      window.removeEventListener('online', onOnline);
+      window.removeEventListener('online', resume);
+      document.removeEventListener('visibilitychange', resume);
     };
   }, []);
 
@@ -453,7 +481,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
       setPostImage(compressed);
     } catch (err) {
       setErrorMsg(
-        toUserFacingError(err, isEn ? 'Could not attach image.' : 'تعذر إرفاق الصورة.', isEn)
+        toProviderFacingError(err, isEn ? 'Could not attach image.' : 'تعذر إرفاق الصورة.', isEn)
       );
     } finally {
       setIsCompressingImg(false);
@@ -613,6 +641,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
           void rememberPinnedPostDeletion();
         }
         setPosts((prev) => prev.filter((p) => p.id !== postId));
+        commentsRequestGeneration.current.invalidate(postId);
         setCommentsByPost((prev) => {
           const next = { ...prev };
           delete next[postId];
@@ -688,9 +717,157 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
     );
   };
 
+  const clearTranslationError = (postId: string) => {
+    setTranslationErrorsByPost((prev) => {
+      if (!prev[postId]) return prev;
+      const next = { ...prev };
+      delete next[postId];
+      return next;
+    });
+  };
+
+  const confirmPostTranslation = async (post: SocialPostItem) => {
+    if (translatingPostId === post.id) return;
+    setTranslationDisclosurePostId(null);
+    clearTranslationError(post.id);
+    setTranslatingPostId(post.id);
+    try {
+      const result = await translateCommunityPost(post.id, language);
+      if (!result.ok || !result.translation) {
+        setTranslationErrorsByPost((prev) => ({
+          ...prev,
+          [post.id]: communityTranslationErrorMessage(result.errorCode || 'AI_UNAVAILABLE', isEn),
+        }));
+        return;
+      }
+      setPostTranslationCache((prev) =>
+        withCommunityPostTranslation(
+          prev,
+          post.id,
+          language,
+          post.title || '',
+          post.text,
+          result.translation!.title,
+          result.translation!.text,
+          post.editedAt
+        )
+      );
+      setVisiblePostTranslations((prev) => ({ ...prev, [post.id]: true }));
+    } catch {
+      setTranslationErrorsByPost((prev) => ({
+        ...prev,
+        [post.id]: communityTranslationErrorMessage('AI_UNAVAILABLE', isEn),
+      }));
+    } finally {
+      setTranslatingPostId(null);
+    }
+  };
+
+  const renderPostTranslation = (post: SocialPostItem, shortMode = false) => {
+    if (!post.title?.trim() && !post.text.trim()) return null;
+    const display = resolveCommunityPostTranslationDisplay({
+      postId: post.id,
+      title: post.title,
+      text: post.text,
+      editedAt: post.editedAt,
+      language,
+      showTranslation: Boolean(visiblePostTranslations[post.id]),
+      cache: postTranslationCache,
+    });
+    const isTranslating = translatingPostId === post.id;
+    const hasCachedTranslation = Boolean(display.cachedTranslation);
+    const isShowingTranslation = Boolean(display.visibleTranslation);
+    const targetLanguageLabel = isEn ? 'English' : 'العربية';
+
+    return (
+      <div
+        dir={isRtl ? 'rtl' : 'ltr'}
+        className={shortMode ? 'pointer-events-auto space-y-2' : 'mt-3 space-y-2'}
+        data-testid={`community-translation-controls-${post.id}`}
+      >
+        {display.visibleTranslation && (
+          <div
+            data-testid={`community-translation-${post.id}`}
+            aria-live="polite"
+            className={`max-h-52 overflow-y-auto rounded-xl border p-3 text-xs leading-relaxed ${shortMode ? 'border-white/20 bg-slate-950/85 text-white shadow-lg' : 'border-sky-300/60 bg-sky-50/80 text-slate-800 dark:border-sky-700/60 dark:bg-sky-950/30 dark:text-slate-100'}`}
+          >
+            <p className="mb-1 text-[10px] font-bold uppercase tracking-wide opacity-70">
+              {isEn ? 'Translation' : 'الترجمة'}
+            </p>
+            {display.visibleTranslation.title && (
+              <p dir="auto" className="mb-1 font-bold">{display.visibleTranslation.title}</p>
+            )}
+            <p dir="auto" className="whitespace-pre-line">{display.visibleTranslation.text}</p>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={isTranslating}
+            aria-expanded={isShowingTranslation}
+            onClick={() => {
+              clearTranslationError(post.id);
+              if (hasCachedTranslation) {
+                setTranslationDisclosurePostId(null);
+                setVisiblePostTranslations((prev) => ({ ...prev, [post.id]: !isShowingTranslation }));
+              } else {
+                setTranslationDisclosurePostId((current) => current === post.id ? null : post.id);
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold ${shortMode ? 'border-white/25 bg-black/55 text-white hover:bg-black/70' : 'border-sky-400/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/15 dark:text-sky-300'}`}
+          >
+            {isTranslating && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+            <span>
+              {isTranslating
+                ? isEn ? 'Translating…' : 'جارٍ الترجمة…'
+                : hasCachedTranslation
+                  ? isShowingTranslation ? isEn ? 'Hide translation' : 'إخفاء الترجمة' : isEn ? 'Show translation' : 'عرض الترجمة'
+                  : isEn ? `Translate to ${targetLanguageLabel}` : `ترجم إلى ${targetLanguageLabel}`}
+            </span>
+          </button>
+        </div>
+
+        {translationDisclosurePostId === post.id && !hasCachedTranslation && (
+          <div role="note" className={`rounded-xl border p-3 text-[11px] leading-relaxed ${shortMode ? 'border-amber-200/30 bg-black/75 text-white' : 'border-amber-400/40 bg-amber-50 text-slate-800 dark:bg-amber-950/30 dark:text-slate-100'}`}>
+            <p>
+              {isEn
+                ? 'Continuing sends this post’s title and text to the AI provider configured for your account. It may use usage quota or incur a charge depending on the provider.'
+                : 'بالمتابعة سيُرسل عنوان المنشور ونصه إلى مزوّد الذكاء الاصطناعي المُعدّ لحسابك. قد يستهلك ذلك حصة استخدام أو يترتب عليه تكلفة بحسب المزوّد.'}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={isTranslating}
+                onClick={() => void confirmPostTranslation(post)}
+                className="rounded-lg bg-sky-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-sky-700 disabled:opacity-60"
+              >
+                {isEn ? 'Continue and translate' : 'متابعة الترجمة'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTranslationDisclosurePostId(null)}
+                className={`rounded-lg border px-3 py-1.5 text-[11px] font-bold ${shortMode ? 'border-white/30 text-white' : 'border-slate-300 text-slate-600 dark:border-slate-600 dark:text-slate-200'}`}
+              >
+                {isEn ? 'Cancel' : 'إلغاء'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {translationErrorsByPost[post.id] && (
+          <p role="alert" className={`text-[11px] ${shortMode ? 'text-rose-200' : 'text-rose-600 dark:text-rose-300'}`}>
+            {translationErrorsByPost[post.id]}
+          </p>
+        )}
+      </div>
+    );
+  };
+
   // ---------------- Post Comments (تعليقات البوستات) ----------------
   const [commentsByPost, setCommentsByPost] = useState<Record<string, SocialPostComment[]>>({});
   const [loadingCommentsPostId, setLoadingCommentsPostId] = useState<string | null>(null);
+  const commentsRequestGeneration = useRef(createKeyedCommunityRequestGeneration());
   const [expandedCommentsPostId, setExpandedCommentsPostId] = useState<string | null>(null);
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
   const [submittingCommentPostId, setSubmittingCommentPostId] = useState<string | null>(null);
@@ -699,14 +876,17 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
 
   const loadCommentsForPost = useCallback(
     async (postId: string) => {
+      const generation = commentsRequestGeneration.current.next(postId);
       setLoadingCommentsPostId(postId);
       try {
         const res = await fetchPostComments(postId);
-        if (res.ok) {
+        if (commentsRequestGeneration.current.isCurrent(postId, generation) && res.ok) {
           setCommentsByPost((prev) => ({ ...prev, [postId]: res.comments }));
         }
       } finally {
-        setLoadingCommentsPostId(null);
+        if (commentsRequestGeneration.current.isCurrent(postId, generation)) {
+          setLoadingCommentsPostId((current) => (current === postId ? null : current));
+        }
       }
     },
     []
@@ -716,7 +896,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
     const next = expandedCommentsPostId === postId ? null : postId;
     setExpandedCommentsPostId(next);
     setQueuedCommentNotice(null);
-    if (next && !commentsByPost[postId]) {
+    if (next) {
       void loadCommentsForPost(postId);
     }
   };
@@ -739,6 +919,8 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
       } else if (res.ok && res.comment) {
         playInteractionSound('comment');
         const saved = res.comment;
+        commentsRequestGeneration.current.invalidate(postId);
+        setLoadingCommentsPostId((current) => (current === postId ? null : current));
         setCommentsByPost((prev) => ({
           ...prev,
           [postId]: [...(prev[postId] || []), saved],
@@ -764,6 +946,8 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
     try {
       const res = await deletePostComment(postId, commentId);
       if (res.ok) {
+        commentsRequestGeneration.current.invalidate(postId);
+        setLoadingCommentsPostId((current) => (current === postId ? null : current));
         setCommentsByPost((prev) => ({
           ...prev,
           [postId]: (prev[postId] || []).filter((c) => c.id !== commentId),
@@ -791,6 +975,28 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
       return 0;
     });
   }, [posts, searchQuery]);
+
+  useEffect(() => {
+    if (!onPostsSeen || section !== 'posts' || feedMode !== 'feed') return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const postsById = new Map(filteredPosts.map((post) => [post.id, post]));
+    const observer = new IntersectionObserver((entries) => {
+      const newlySeen: Array<Pick<SocialPostItem, 'id' | 'createdAt'>> = [];
+      for (const entry of entries) {
+        if (!entry.isIntersecting || entry.intersectionRatio < 0.25) continue;
+        const id = (entry.target as HTMLElement).dataset.communityPostId;
+        const post = id ? postsById.get(id) : undefined;
+        if (!post || postsSeenInViewRef.current.has(post.id)) continue;
+        postsSeenInViewRef.current.add(post.id);
+        newlySeen.push({ id: post.id, createdAt: post.createdAt });
+      }
+      if (newlySeen.length > 0) onPostsSeen(newlySeen);
+    }, { threshold: [0, 0.25] });
+    document.querySelectorAll<HTMLElement>('[data-community-post-id]').forEach((node) => {
+      observer.observe(node);
+    });
+    return () => observer.disconnect();
+  }, [feedMode, filteredPosts, onPostsSeen, section]);
 
   // ---- Side rail data: computed only from real loaded posts ----
   const railData = useMemo(() => {
@@ -848,7 +1054,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
     },
     {
       id: 'shorts',
-      label: isEn ? 'Shorts' : 'Shorts',
+      label: isEn ? 'Shorts' : 'المقاطع القصيرة',
       icon: Clapperboard,
       active: section === 'shorts',
       onClick: () => setSection('shorts'),
@@ -1005,7 +1211,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
           }`}
         >
           <Newspaper className="h-4 w-4" />
-          {isEn ? 'Posts Feed' : 'البوستات'}
+          {isEn ? 'Posts Feed' : 'المنشورات'}
         </button>
         <button
           type="button"
@@ -1020,7 +1226,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
           }`}
         >
           <Clapperboard className="h-4 w-4" />
-          Shorts
+          {isEn ? 'Shorts' : 'المقاطع القصيرة'}
         </button>
       </div>
 
@@ -1035,7 +1241,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <MessageSquarePlus className="w-4 h-4 text-sky-500" />
-                <span>{isEn ? 'Share a Team Update' : 'نشر بوست أو تحديث ميداني'}</span>
+                <span>{isEn ? 'Share a Team Update' : 'شارك تحديثاً للفريق'}</span>
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {operatorProfile.name || (isEn ? 'Team Member' : 'مشغل ميداني')}
@@ -1125,6 +1331,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
             maxLength={1500}
             value={postText}
             onChange={(e) => setPostText(e.target.value)}
+            dir="auto"
             placeholder={
               isEn
                 ? 'Write a field update, note, or milestone...'
@@ -1137,7 +1344,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
             <div className="relative inline-block">
               <img loading="lazy" decoding="async"
                 src={postImage}
-                alt="Preview"
+                alt={isEn ? 'Preview' : 'معاينة'}
                 className="max-h-56 rounded-2xl border border-slate-200 dark:border-slate-700 object-contain bg-slate-950/20"
               />
               <button
@@ -1205,7 +1412,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                   {isEn ? 'Video ready' : 'الفيديو جاهز'} ·{' '}
                   <span className="font-mono-num">{formatDuration(videoDraft.probe.durationSec)}</span>
                   {videoDraft.probe.height > videoDraft.probe.width
-                    ? ` · ${isEn ? 'will also appear in Shorts' : 'سيظهر أيضاً في Shorts'}`
+                    ? ` · ${isEn ? 'will also appear in Shorts' : 'سيظهر أيضاً ضمن المقاطع القصيرة'}`
                     : ''}
                 </p>
                 <p className="mt-0.5 text-slate-500 dark:text-slate-400">
@@ -1301,7 +1508,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
               <p className="mt-1.5 text-[10px] leading-relaxed text-slate-400 dark:text-slate-500">
                 {isEn
                   ? 'Video: up to 90s / 30MB before compression; quality versions are created on your device.'
-                  : 'الفيديو: حتى 90 ثانية / 30MB قبل الضغط، وتُنشأ نسخ الجودة على جهازك.'}
+                  : 'الفيديو: حتى 90 ثانية أو 30 ميغابايت قبل الضغط، وتُنشأ نسخ الجودة على جهازك.'}
               </p>
             </div>
 
@@ -1320,7 +1527,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
               ) : (
                 <Send className={`w-3.5 h-3.5 ${!isRtl ? 'rotate-180' : ''}`} />
               )}
-              <span>{isEn ? 'Publish' : 'نشر البوست'}</span>
+              <span>{isEn ? 'Publish' : 'نشر'}</span>
             </button>
           </div>
         </form>
@@ -1398,14 +1605,14 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                   </div>
                 </div>
                 {qp.text && (
-                  <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                  <p dir="auto" className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
                     {qp.text}
                   </p>
                 )}
                 {qp.imageDataUrl && (
                   <img loading="lazy" decoding="async"
                     src={qp.imageDataUrl}
-                    alt="Queued post"
+                    alt={isEn ? 'Queued post' : 'منشور بانتظار الإرسال'}
                     className="w-full max-h-72 object-cover rounded-2xl border border-amber-300/60"
                   />
                 )}
@@ -1426,7 +1633,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
               <p>
                 {isEn
                   ? 'No video posts yet. Publish a video and it will appear here in Shorts.'
-                  : 'لا توجد فيديوهات بعد. انشر فيديو وسيظهر هنا في Shorts.'}
+                  : 'لا توجد مقاطع بعد. انشر مقطعاً وسيظهر هنا.'}
               </p>
               <button
                 type="button"
@@ -1466,10 +1673,13 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                     <div className="pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-black/65 to-transparent p-4 pb-10 text-white">
                       <p className="text-sm font-extrabold">{post.authorName}</p>
                       {post.text && (
-                        <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-white/85">
+                        <p dir="auto" className="mt-1 line-clamp-2 text-xs leading-relaxed text-white/85">
                           {post.text}
                         </p>
                       )}
+                    </div>
+                    <div className="absolute inset-x-3 bottom-3 z-20">
+                      {renderPostTranslation(post, true)}
                     </div>
                   </section>
                 ))}
@@ -1478,12 +1688,12 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
               {shortsLoading && (
                 <p className="flex items-center justify-center gap-2 py-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  {isEn ? 'Loading more shorts…' : 'جاري تحميل المزيد من Shorts…'}
+                  {isEn ? 'Loading more shorts…' : 'جارٍ تحميل المزيد من المقاطع القصيرة…'}
                 </p>
               )}
               {!shortsHasMore && shorts.length > 0 && (
                 <p className="py-2 text-center text-[11px] text-slate-400">
-                  {isEn ? 'You reached the end of Shorts.' : 'وصلت إلى نهاية Shorts.'}
+                  {isEn ? 'You reached the end of Shorts.' : 'وصلت إلى نهاية المقاطع القصيرة.'}
                 </p>
               )}
             </>
@@ -1501,7 +1711,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
             {posts.length === 0
               ? isEn
                 ? 'No posts shared yet. Start by sharing the first update above!'
-                : 'لا توجد بوستات منشورة بعد. كن أول من يشارك تحديثاً مع الفريق!'
+                : 'لا توجد منشورات بعد. كن أول من يشارك تحديثاً مع الفريق!'
               : isEn
               ? 'No posts match your search filter.'
               : 'لا توجد بوستات مطابقة لعبارة البحث.'}
@@ -1517,6 +1727,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
             return (
               <article
                 key={post.id}
+                data-community-post-id={post.id}
                 data-testid={post.isPinned ? 'pinned-welcome-post-card' : 'community-post-card'}
                 className={`community-post-card wfm-offscreen-skip glass-surface rounded-[1.75rem] p-4 sm:p-5 space-y-3 ${
                   post.isPinned
@@ -1544,7 +1755,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
 
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        <h3 dir="auto" className="text-sm font-bold text-slate-900 dark:text-white truncate">
                           {post.authorName}
                         </h3>
                         {post.isPinned && (
@@ -1564,7 +1775,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                         {post.authorBio && (
                           <>
                             <span>·</span>
-                            <span className="truncate max-w-[220px]">{post.authorBio}</span>
+                            <span dir="auto" className="truncate max-w-[220px]">{post.authorBio}</span>
                           </>
                         )}
                       </p>
@@ -1630,6 +1841,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                       rows={3}
                       value={editDraftText}
                       onChange={(e) => setEditDraftText(e.target.value)}
+                      dir="auto"
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 text-xs text-slate-900 dark:text-slate-100"
                     />
                     <div className="flex items-center justify-end gap-2">
@@ -1657,6 +1869,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                   <div className="space-y-1">
                     {post.title && (
                       <h4
+                        dir="auto"
                         data-testid="community-post-title"
                         className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug"
                       >
@@ -1664,12 +1877,14 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                       </h4>
                     )}
                     {post.text && (
-                      <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                      <p dir="auto" className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
                         {post.text}
                       </p>
                     )}
                   </div>
                 )}
+
+                {!isEditing && renderPostTranslation(post)}
 
                 {post.imageDataUrl && (
                   <div className="pt-1">
@@ -1791,7 +2006,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                                 </button>
                               )}
                             </div>
-                            <p className="mt-0.5 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                            <p dir="auto" className="mt-0.5 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
                               {comment.text}
                             </p>
                           </div>
@@ -1824,6 +2039,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                             }
                           }}
                           placeholder={isEn ? 'Write a comment…' : 'اكتب تعليقاً…'}
+                          dir="auto"
                           className="min-h-[38px] flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:border-sky-400 focus:outline-none"
                         />
                         <button
@@ -1930,7 +2146,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                     <Pin className="h-3.5 w-3.5" />
                     {isEn ? 'Pinned' : 'منشور مثبت'}
                   </p>
-                  <p className="line-clamp-3">{railData.pinned.text}</p>
+                  <p dir="auto" className="line-clamp-3">{railData.pinned.text}</p>
                 </div>
               )}
               {railData.latest && (
@@ -1966,11 +2182,11 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                           </span>
                         )}
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                          <span dir="auto" className="block truncate text-xs font-extrabold text-slate-800 dark:text-slate-100">
                             {author.name}
                           </span>
                           {author.bio && (
-                            <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">
+                            <span dir="auto" className="block truncate text-[10px] text-slate-500 dark:text-slate-400">
                               {author.bio}
                             </span>
                           )}
@@ -2067,14 +2283,14 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
           <button
             type="button"
             onClick={() => setLightboxImage(null)}
-            aria-label="Close image preview"
+            aria-label={isEn ? 'Close image preview' : 'إغلاق معاينة الصورة'}
             className="absolute top-4 right-4 p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
           >
             <X className="w-5 h-5" />
           </button>
           <img loading="lazy" decoding="async"
             src={lightboxImage}
-            alt="Full preview"
+            alt={isEn ? 'Full preview' : 'معاينة كاملة'}
             className="max-w-full max-h-[88vh] rounded-2xl shadow-2xl object-contain"
           />
         </div>

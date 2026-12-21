@@ -191,6 +191,22 @@ export function parseFlowmeterVisionJson(rawText: string): FlowmeterVisionExtrac
     };
   }
 
+  const reportedTimesTen = /[x×]\s*10(?!\d)/i.test(multiplierApplied);
+  const visibleTimesTen = /[x×]\s*10(?!\d)/i.test(rawDisplayText);
+
+  if (reportedTimesTen !== visibleTimesTen) {
+    return {
+      reading: null,
+      rawDisplayText,
+      meterType,
+      multiplierApplied,
+      isClear: false,
+      confidence,
+      warningAr:
+        'لم تتطابق علامة ×10 على وجه العداد مع معامل الضرب المستخرج؛ راجع العلامة والقراءة وأدخل القيمة يدوياً.',
+    };
+  }
+
   return {
     reading: candidateReading,
     rawDisplayText,
@@ -212,7 +228,8 @@ export const FLOWMETER_OCR_SYSTEM_INSTRUCTION = `أنت خبير قراءة عد
    - ركّز على شاشة التراكمي الرئيسي (TOTAL / TOT1 / ∑+ / FWD) مع ضبط الفاصلة العشرية بدقة (سواء كانت نقطة . أو فاصلة , تُحوّل إلى نقطة عشرية في الرقم الناتج) وتجاهل علامات الحالة أو وحدات القياس.
 3. العدادات الميكانيكية والهجينة (مثل R100HV ذات البكرات والميناء/العقارب الحمراء):
    - اقرأ الأرقام الرئيسية للبكرة + الكسور العشرية إذا كانت واضحة.
-   - تحقّق من وجود معامل ضرب مطبوع على وجه العداد (مثل ×10 أو X10 أو X10m³ أو ×100). إذا وُجد معامل ضرب واضح، اضرب القراءة به واذكر ذلك في multiplierApplied.
+   - استخرج معامل ×10 من الكتابة/العلامة الظاهرة على وجه العداد نفسه، بغض النظر عن اسم الموديل: اضرب القراءة فقط عندما تكون علامة ×10 واضحة. إذا كانت العلامة غائبة أو غير مؤكدة فلا تضرب، وإذا اختلفت العلامة عن multiplierApplied فأعد reading=null وisClear=false مع توضيح السبب.
+   - يمكن تطبيق ×100 فقط إذا كانت العلامة ×100 واضحة فعلياً؛ اذكر المعامل المستخدم في multiplierApplied.
 4. قاعدة منع الاختراع والتأليف (صارمة جداً):
    - إذا كانت الأرقام غير واضحة أو مشوشة أو مغطاة بوهج أو ظل أو غبار بحيث يصعب قراءة خانة أو أكثر بثقة، فلا تخمّن ولا تؤلف أرقاماً!
    - في حالة عدم الوضوح، اضبط isClear = false، وreading = null، واكتب السبب بوضوح في warningAr باللغة العربية.`;

@@ -4,6 +4,7 @@ import {
   MAIN_WORKSPACE_TEMPLATE_ID,
   createSchemaFromTemplate,
   getCycleTemplateTargetId,
+  mergeTemplateWorkspaceSchemaMaps,
   mutateSchemaAddCustomColumn,
   mutateSchemaChangeCustomColumnType,
   mutateSchemaDeleteAnyColumn,
@@ -27,6 +28,33 @@ function makeMainSchema(): TemplateWorkspaceSchema {
     excelStyle: { ...DEFAULT_EXCEL_STYLE_CONFIG },
   };
 }
+
+test('schema recovery keeps the newest local or IndexedDB template revision', () => {
+  const localSchema = {
+    ...makeMainSchema(),
+    revision: 2,
+    updatedAt: '2026-12-20T10:00:00.000Z',
+    columnTitles: { الموقع: 'تعديل أحدث' },
+  };
+  const idbSchema = {
+    ...makeMainSchema(),
+    revision: 1,
+    updatedAt: '2026-12-19T10:00:00.000Z',
+    columnTitles: { الموقع: 'تعديل أقدم' },
+  };
+  const recovered = mergeTemplateWorkspaceSchemaMaps(
+    { [MAIN_WORKSPACE_TEMPLATE_ID]: idbSchema },
+    { [MAIN_WORKSPACE_TEMPLATE_ID]: localSchema },
+  );
+  assert.deepEqual(recovered[MAIN_WORKSPACE_TEMPLATE_ID].columnTitles, { الموقع: 'تعديل أحدث' });
+
+  const newerIdbSchema = { ...idbSchema, revision: 3, updatedAt: '2026-12-21T10:00:00.000Z' };
+  const recoveredFromIdb = mergeTemplateWorkspaceSchemaMaps(
+    { [MAIN_WORKSPACE_TEMPLATE_ID]: idbSchema },
+    { [MAIN_WORKSPACE_TEMPLATE_ID]: newerIdbSchema },
+  );
+  assert.deepEqual(recoveredFromIdb[MAIN_WORKSPACE_TEMPLATE_ID].columnTitles, { الموقع: 'تعديل أقدم' });
+});
 
 test('createSchemaFromTemplate initializes isolated template schema matching Reports Board columns with template labels only', () => {
   const pumpingPreset = DOMAIN_PRESETS.find((p) => p.id === 'pumping')!;

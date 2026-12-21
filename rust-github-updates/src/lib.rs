@@ -11,14 +11,15 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const PINNED_GITHUB_REPO: &str = "yousfyousf/wfm";
 const DEFAULT_GITHUB_REPO: &str = PINNED_GITHUB_REPO;
+#[cfg(feature = "http")]
 const REQUEST_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_CURRENT_VERSION: &str = "2.0.26";
 
@@ -65,6 +66,7 @@ impl GitHubUpdatesEnv {
 pub struct CheckParams {
     pub current_version: Option<String>,
     pub local_published_date: Option<String>,
+    pub channel: Option<String>,
 }
 
 /// Raw HTTP result of a GET performed by a [`Fetcher`].
@@ -83,7 +85,10 @@ impl FetchResult {
 
     /// A transport-level failure (mirrors a throwing `fetch` in the TS code).
     pub fn transport_failure() -> Self {
-        Self { status: 0, data: None }
+        Self {
+            status: 0,
+            data: None,
+        }
     }
 
     /// Mirrors the TS `res.ok` (2xx).
@@ -113,7 +118,9 @@ impl MockFetcher {
     where
         F: Fn(&str, &HashMap<String, String>) -> FetchResult + Send + Sync + 'static,
     {
-        Self { responder: Arc::new(responder) }
+        Self {
+            responder: Arc::new(responder),
+        }
     }
 }
 
@@ -209,11 +216,14 @@ pub fn is_trusted_github_download_url(raw_url: Option<&str>, pinned_repo: &str) 
         return false;
     }
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(||
-        Regex::new(r"^https://([^/]+)(/.*)?$").unwrap(),
-    );
-    let caps = re.captures(raw).unwrap();
-    let host = caps.get(1).unwrap().as_str().to_lowercase();
+    let re = RE.get_or_init(|| Regex::new(r"^https://([^/]+)(/.*)?$").unwrap());
+    let Some(caps) = re.captures(raw) else {
+        return false;
+    };
+    let Some(host_capture) = caps.get(1) else {
+        return false;
+    };
+    let host = host_capture.as_str().to_lowercase();
     let path = caps.get(2).map(|m| m.as_str()).unwrap_or("").to_lowercase();
 
     if host == "github.com" {
@@ -225,6 +235,187 @@ pub fn is_trusted_github_download_url(raw_url: Option<&str>, pinned_repo: &str) 
     )
 }
 
+fn find_preview_asset<'a>(
+    assets: &'a [Value],
+    extension: &str,
+    require_setup: bool,
+    repo: &str,
+) -> Option<&'a Value> {
+    let suffix = format!(".{extension}");
+    assets.iter().find(|asset| {
+        let name = asset
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let has_valid_size = asset
+            .get("size")
+            .and_then(Value::as_f64)
+            .is_some_and(|size| size.is_finite() && size > 0.0);
+        name.ends_with(&suffix)
+            && (!require_setup || name.contains("setup"))
+            && has_valid_size
+            && is_trusted_github_download_url(
+                asset.get("browser_download_url").and_then(Value::as_str),
+                repo,
+            )
+    })
+}
+
+fn days_from_civil_date(year: i64, month: i64, day: i64) -> i64 {
+    let adjusted_year = year - if month <= 2 { 1 } else { 0 };
+    let era = adjusted_year.div_euclid(400);
+    let year_of_era = adjusted_year - era * 400;
+    let adjusted_month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn parse_release_timestamp_nanos(value: &str) -> Option<i128> {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:?\d{2})?)?$",
+        )
+        .unwrap()
+    });
+    let captures = re.captures(value.trim())?;
+    let number = |index: usize| {
+        captures
+            .get(index)
+            .and_then(|capture| capture.as_str().parse::<i64>().ok())
+    };
+    let year = number(1)?;
+    let month = number(2)?;
+    let day = number(3)?;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day < 1 || day > days_in_month {
+        return None;
+    }
+
+    let has_time = captures.get(4).is_some();
+    let hour = if has_time { number(4)? } else { 0 };
+    let minute = if has_time { number(5)? } else { 0 };
+    let second = if has_time { number(6)? } else { 0 };
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+
+    let timezone = captures
+        .get(8)
+        .map(|capture| capture.as_str())
+        .unwrap_or("");
+    let offset_seconds = if timezone.is_empty() || timezone.eq_ignore_ascii_case("z") {
+        0
+    } else {
+        let sign = if timezone.starts_with('+') { 1 } else { -1 };
+        let digits = timezone[1..].replace(':', "");
+        if digits.len() != 4 {
+            return None;
+        }
+        let offset_hour = digits[..2].parse::<i64>().ok()?;
+        let offset_minute = digits[2..].parse::<i64>().ok()?;
+        if offset_hour > 23 || offset_minute > 59 {
+            return None;
+        }
+        sign * (offset_hour * 3_600 + offset_minute * 60)
+    };
+
+    let fraction = captures
+        .get(7)
+        .map(|capture| capture.as_str())
+        .unwrap_or("");
+    let mut fractional_nanos = 0_i128;
+    for (index, digit) in fraction.chars().take(9).enumerate() {
+        fractional_nanos += (digit.to_digit(10)? as i128) * 10_i128.pow(8 - index as u32);
+    }
+
+    let seconds = (days_from_civil_date(year, month, day) as i128) * 86_400
+        + (hour * 3_600 + minute * 60 + second - offset_seconds) as i128;
+    Some(seconds * 1_000_000_000 + fractional_nanos)
+}
+
+fn preview_release_version_and_timestamp(release: &Value, repo: &str) -> Option<(String, i128)> {
+    if release.get("prerelease").and_then(Value::as_bool) != Some(true)
+        || release.get("draft").and_then(Value::as_bool) != Some(false)
+    {
+        return None;
+    }
+
+    let tag = release
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let name = release.get("name").and_then(Value::as_str).unwrap_or("");
+    let version = extract_semver_from_text(Some(tag));
+    let version = if version.is_empty() {
+        extract_semver_from_text(Some(name))
+    } else {
+        version
+    };
+    if version.is_empty() {
+        return None;
+    }
+
+    let published_at = release.get("published_at").and_then(Value::as_str)?;
+    let published_nanos = parse_release_timestamp_nanos(published_at)?;
+    let assets = release.get("assets").and_then(Value::as_array)?;
+    if find_preview_asset(assets, "exe", true, repo).is_none()
+        || find_preview_asset(assets, "apk", false, repo).is_none()
+    {
+        return None;
+    }
+
+    let mut newest_nanos = published_nanos;
+    if let Some(updated_at) = release.get("updated_at").and_then(Value::as_str) {
+        if let Some(timestamp) = parse_release_timestamp_nanos(updated_at) {
+            newest_nanos = newest_nanos.max(timestamp);
+        }
+    }
+    for asset in assets {
+        for field in ["updated_at", "created_at"] {
+            if let Some(timestamp) = asset
+                .get(field)
+                .and_then(Value::as_str)
+                .and_then(parse_release_timestamp_nanos)
+            {
+                newest_nanos = newest_nanos.max(timestamp);
+            }
+        }
+    }
+    Some((version, newest_nanos))
+}
+
+fn select_latest_complete_preview_release(releases: &[Value], repo: &str) -> Option<Value> {
+    let mut best: Option<(String, i128, usize, Value)> = None;
+    for (index, release) in releases.iter().enumerate() {
+        let Some((version, timestamp)) = preview_release_version_and_timestamp(release, repo)
+        else {
+            continue;
+        };
+        let should_replace =
+            best.as_ref()
+                .map_or(true, |(best_version, best_timestamp, best_index, _)| {
+                    let version_order = compare_semver_strings(best_version, &version);
+                    version_order > 0
+                        || (version_order == 0
+                            && (timestamp > *best_timestamp
+                                || (timestamp == *best_timestamp && index < *best_index)))
+                });
+        if should_replace {
+            best = Some((version, timestamp, index, release.clone()));
+        }
+    }
+    best.map(|(_, _, _, release)| release)
+}
+
 // ---------------------------------------------------------------------------
 // Response types (serde shapes mirror the TypeScript JSON payloads)
 // ---------------------------------------------------------------------------
@@ -233,6 +424,7 @@ pub fn is_trusted_github_download_url(raw_url: Option<&str>, pinned_repo: &str) 
 #[serde(rename_all = "snake_case")]
 pub enum UpdateStatus {
     Ok,
+    NoPreview,
     PrivateOrNotFound,
     RateLimited,
     NetworkError,
@@ -251,6 +443,8 @@ pub enum DateComparison {
 pub struct GitHubUpdateResponse {
     pub ok: bool,
     pub status: UpdateStatus,
+    pub channel: String,
+    pub is_prerelease: bool,
     pub latest_version: String,
     pub has_update: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -360,23 +554,30 @@ impl GitHubUpdatesClient {
     /// Mirrors `checkLatestFromGitHub`.
     pub async fn check_latest_from_github(&self, params: CheckParams) -> GitHubUpdateResponse {
         let fallback_version = current_version_param(&params);
+        let channel = normalized_channel(params.channel.as_deref());
         match self.check_latest_inner(params).await {
             Ok(resp) => resp,
             Err(()) => GitHubUpdateResponse {
                 ok: false,
                 status: UpdateStatus::NetworkError,
+                channel: channel.to_string(),
+                is_prerelease: false,
                 latest_version: fallback_version,
                 has_update: false,
                 release_tag: None,
                 release_title: "تعذر الاتصال بخادم التحديثات حالياً".into(),
                 release_notes: "تحقق من اتصال الإنترنت ثم أعد المحاولة.".into(),
-                exe_download_url: "/api/download-exe".into(),
-                apk_download_url: "/api/download-apk".into(),
+                exe_download_url: default_download_url(channel, "exe"),
+                apk_download_url: default_download_url(channel, "apk"),
                 exe_size_bytes: None,
                 apk_size_bytes: None,
                 exe_asset_name: None,
                 apk_asset_name: None,
-                published_date: today(),
+                published_date: if channel == "preview" {
+                    String::new()
+                } else {
+                    today()
+                },
                 published_at: None,
                 commit_sha: None,
                 date_comparison: None,
@@ -384,10 +585,9 @@ impl GitHubUpdatesClient {
         }
     }
 
-    async fn check_latest_inner(
-        &self,
-        params: CheckParams,
-    ) -> Result<GitHubUpdateResponse, ()> {
+    async fn check_latest_inner(&self, params: CheckParams) -> Result<GitHubUpdateResponse, ()> {
+        let channel = normalized_channel(params.channel.as_deref());
+        let is_preview = channel == "preview";
         let repo = normalize_github_repo_slug(
             self.env
                 .github_repo
@@ -407,32 +607,96 @@ impl GitHubUpdatesClient {
             }
         };
 
-        // 1) GitHub releases (latest first, then the full releases list)
+        // 1) GitHub releases. Preview candidates must match the TypeScript
+        // completeness, trust, version, and publish-time checks; stable stays unchanged.
         let mut release_data: Option<Value> = None;
-        let mut last_status: u16 = 200;
-
-        let latest_res = self
-            .fetch_json(&format!(
-                "https://api.github.com/repos/{repo}/releases/latest"
-            ))
-            .await?;
-        last_status = latest_res.status;
-
-        if latest_res.is_ok() {
-            if let Some(obj) = latest_res.data.as_ref().filter(|d| d.is_object()) {
-                release_data = Some(obj.clone());
-            }
-        } else if latest_res.status == 404 {
+        let mut last_status: u16;
+        if is_preview {
             let list_res = self
                 .fetch_json(&format!(
-                    "https://api.github.com/repos/{repo}/releases?per_page=5"
+                    "https://api.github.com/repos/{repo}/releases?per_page=30"
                 ))
                 .await?;
             last_status = list_res.status;
             if list_res.is_ok() {
-                if let Some(arr) = list_res.data.as_ref().and_then(|d| d.as_array()) {
-                    if !arr.is_empty() {
-                        release_data = Some(arr[0].clone());
+                release_data = list_res
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.as_array())
+                    .and_then(|releases| select_latest_complete_preview_release(releases, &repo));
+            }
+            if release_data.is_none() {
+                let (status, title, notes) = if list_res.is_ok() {
+                    (
+                        UpdateStatus::NoPreview,
+                        "لا يوجد إصدار معاينة منشور حالياً".to_string(),
+                        "لم يتم العثور على إصدار معاينة منشور كامل بأصول EXE وAPK غير فارغة وروابط HTTPS موثوقة. لن يتم استخدام إصدار stable بديلاً.".to_string(),
+                    )
+                } else if matches!(last_status, 403 | 429) {
+                    (
+                        UpdateStatus::RateLimited,
+                        "تعذر فحص إصدارات المعاينة بسبب حد الطلبات".to_string(),
+                        "يرجى المحاولة مرة أخرى لاحقاً أو ضبط GITHUB_TOKEN.".to_string(),
+                    )
+                } else if last_status == 404 {
+                    (
+                        UpdateStatus::PrivateOrNotFound,
+                        "مستودع إصدارات المعاينة خاص أو غير متاح".to_string(),
+                        format!("تعذر الوصول إلى قائمة الإصدارات المنشورة في مستودع ({repo})."),
+                    )
+                } else {
+                    (
+                        UpdateStatus::NetworkError,
+                        "تعذر الاتصال بقائمة إصدارات المعاينة".to_string(),
+                        "تحقق من اتصال الإنترنت ثم أعد المحاولة.".to_string(),
+                    )
+                };
+                return Ok(GitHubUpdateResponse {
+                    ok: status == UpdateStatus::NoPreview,
+                    status,
+                    channel: channel.to_string(),
+                    is_prerelease: false,
+                    latest_version: current_version.clone(),
+                    has_update: false,
+                    release_tag: None,
+                    release_title: title,
+                    release_notes: notes,
+                    exe_download_url: default_download_url(channel, "exe"),
+                    apk_download_url: default_download_url(channel, "apk"),
+                    exe_size_bytes: None,
+                    apk_size_bytes: None,
+                    exe_asset_name: None,
+                    apk_asset_name: None,
+                    published_date: String::new(),
+                    published_at: None,
+                    commit_sha: None,
+                    date_comparison: None,
+                });
+            }
+        } else {
+            let latest_res = self
+                .fetch_json(&format!(
+                    "https://api.github.com/repos/{repo}/releases/latest"
+                ))
+                .await?;
+            last_status = latest_res.status;
+
+            if latest_res.is_ok() {
+                if let Some(obj) = latest_res.data.as_ref().filter(|d| d.is_object()) {
+                    release_data = Some(obj.clone());
+                }
+            } else if latest_res.status == 404 {
+                let list_res = self
+                    .fetch_json(&format!(
+                        "https://api.github.com/repos/{repo}/releases?per_page=5"
+                    ))
+                    .await?;
+                last_status = list_res.status;
+                if list_res.is_ok() {
+                    if let Some(arr) = list_res.data.as_ref().and_then(|d| d.as_array()) {
+                        if !arr.is_empty() {
+                            release_data = Some(arr[0].clone());
+                        }
                     }
                 }
             }
@@ -444,52 +708,54 @@ impl GitHubUpdatesClient {
         let mut latest_commit_date = String::new();
         let mut latest_commit_message = String::new();
 
-        let mut contents_res = self
-            .fetch_json(&format!(
-                "https://api.github.com/repos/{repo}/contents/public/version.json"
-            ))
-            .await?;
-        if !contents_res.is_ok() && contents_res.status == 404 {
+        let mut contents_res = FetchResult::http(404, None);
+        if !is_preview {
             contents_res = self
                 .fetch_json(&format!(
-                    "https://api.github.com/repos/{repo}/contents/version.json"
+                    "https://api.github.com/repos/{repo}/contents/public/version.json"
                 ))
                 .await?;
-        }
-        if contents_res.is_ok() {
-            if let Some(obj) = contents_res.data.as_ref().filter(|d| d.is_object()) {
-                repo_version_json = decoded_content_json(obj);
+            if !contents_res.is_ok() && contents_res.status == 404 {
+                contents_res = self
+                    .fetch_json(&format!(
+                        "https://api.github.com/repos/{repo}/contents/version.json"
+                    ))
+                    .await?;
             }
-        }
+            if contents_res.is_ok() {
+                if let Some(obj) = contents_res.data.as_ref().filter(|d| d.is_object()) {
+                    repo_version_json = decoded_content_json(obj);
+                }
+            }
 
-        // Fall back to the remote package.json when version.json has no version
-        let has_version = repo_version_json
-            .as_ref()
-            .and_then(|v| v.get("version"))
-            .is_some();
-        if !has_version {
-            let pkg_res = self
-                .fetch_json(&format!(
-                    "https://api.github.com/repos/{repo}/contents/package.json"
-                ))
-                .await?;
-            if pkg_res.is_ok() {
-                if let Some(obj) = pkg_res.data.as_ref().filter(|d| d.is_object()) {
-                    if let Some(parsed) = decoded_content_json(obj) {
-                        if parsed.get("version").is_some() {
-                            let mut merged = repo_version_json
-                                .clone()
-                                .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-                            if let (Some(m), Some(p)) = (
-                                merged.as_object_mut(),
-                                parsed.as_object(),
-                            ) {
-                                for (k, v) in p {
-                                    m.insert(k.clone(), v.clone());
+            // Fall back to the remote package.json when version.json has no version
+            let has_version = repo_version_json
+                .as_ref()
+                .and_then(|v| v.get("version"))
+                .is_some();
+            if !has_version {
+                let pkg_res = self
+                    .fetch_json(&format!(
+                        "https://api.github.com/repos/{repo}/contents/package.json"
+                    ))
+                    .await?;
+                if pkg_res.is_ok() {
+                    if let Some(obj) = pkg_res.data.as_ref().filter(|d| d.is_object()) {
+                        if let Some(parsed) = decoded_content_json(obj) {
+                            if parsed.get("version").is_some() {
+                                let mut merged = repo_version_json
+                                    .clone()
+                                    .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+                                if let (Some(m), Some(p)) =
+                                    (merged.as_object_mut(), parsed.as_object())
+                                {
+                                    for (k, v) in p {
+                                        m.insert(k.clone(), v.clone());
+                                    }
+                                    m.insert("version".into(), parsed["version"].clone());
                                 }
-                                m.insert("version".into(), parsed["version"].clone());
+                                repo_version_json = Some(merged);
                             }
-                            repo_version_json = Some(merged);
                         }
                     }
                 }
@@ -508,6 +774,8 @@ impl GitHubUpdatesClient {
             return Ok(GitHubUpdateResponse {
                 ok: false,
                 status: UpdateStatus::PrivateOrNotFound,
+                channel: channel.to_string(),
+                is_prerelease: false,
                 latest_version: current_version.clone(),
                 has_update: false,
                 release_tag: None,
@@ -544,11 +812,14 @@ impl GitHubUpdatesClient {
             return Ok(GitHubUpdateResponse {
                 ok: false,
                 status: UpdateStatus::RateLimited,
+                channel: channel.to_string(),
+                is_prerelease: false,
                 latest_version: current_version.clone(),
                 has_update: false,
                 release_tag: None,
                 release_title: "تم تجاوز حد طلبات الفحص مؤقتاً".into(),
-                release_notes: "يرجى المحاولة مرة أخرى بعد قليل أو ضبط GITHUB_TOKEN لزيادة حد الطلبات.".into(),
+                release_notes:
+                    "يرجى المحاولة مرة أخرى بعد قليل أو ضبط GITHUB_TOKEN لزيادة حد الطلبات.".into(),
                 exe_download_url: "/api/download-exe".into(),
                 apk_download_url: "/api/download-apk".into(),
                 exe_size_bytes: None,
@@ -563,9 +834,7 @@ impl GitHubUpdatesClient {
         }
 
         let mut commits_res = self
-            .fetch_json(&format!(
-                "https://api.github.com/repos/{repo}/commits/main"
-            ))
+            .fetch_json(&format!("https://api.github.com/repos/{repo}/commits/main"))
             .await?;
         if !commits_res.is_ok() && commits_res.status == 404 {
             commits_res = self
@@ -622,6 +891,11 @@ impl GitHubUpdatesClient {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let is_prerelease = release_data
+            .as_ref()
+            .and_then(|release| release.get("prerelease"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         let version_from_tag = extract_semver_from_text(Some(&tag_str));
         let version_from_title = extract_semver_from_text(Some(&rel_name));
@@ -692,15 +966,31 @@ impl GitHubUpdatesClient {
         let is_same_semver = !remote_highest_version.is_empty()
             && compare_semver_strings(&current_version, &remote_highest_version) == 0;
 
-        let has_update = has_newer_semver;
+        let local_published_at = params.local_published_date.as_deref().unwrap_or("").trim();
+        let local_preview_date = if local_published_at.contains('T') {
+            local_published_at.to_string()
+        } else {
+            local_published_at.chars().take(10).collect()
+        };
+        let remote_preview_date = if local_published_at.contains('T') {
+            rel_published_at.as_str()
+        } else {
+            published_date.as_str()
+        };
+        let has_newer_preview_build = is_preview
+            && is_same_semver
+            && !remote_preview_date.is_empty()
+            && !local_preview_date.is_empty()
+            && remote_preview_date > local_preview_date.as_str();
+        let has_update = has_newer_semver || has_newer_preview_build;
         let reported_latest_version = if remote_highest_version.is_empty() {
             current_version.clone()
         } else {
             remote_highest_version.clone()
         };
 
-        let mut exe_download_url = "/api/download-exe".to_string();
-        let mut apk_download_url = "/api/download-apk".to_string();
+        let mut exe_download_url = default_download_url(channel, "exe");
+        let mut apk_download_url = default_download_url(channel, "apk");
         let mut exe_size_bytes: Option<u64> = None;
         let mut apk_size_bytes: Option<u64> = None;
         let mut exe_asset_name: Option<String> = None;
@@ -721,9 +1011,16 @@ impl GitHubUpdatesClient {
                 let n = asset_name(a);
                 n.contains("setup") && n.ends_with(".exe")
             });
-            let any_exe =
-                setup_exe.or_else(|| assets.iter().find(|a| asset_name(a).ends_with(".exe")));
-            let apk_asset = assets.iter().find(|a| asset_name(a).ends_with(".apk"));
+            let any_exe = if is_preview {
+                find_preview_asset(assets, "exe", true, &repo)
+            } else {
+                setup_exe.or_else(|| assets.iter().find(|a| asset_name(a).ends_with(".exe")))
+            };
+            let apk_asset = if is_preview {
+                find_preview_asset(assets, "apk", false, &repo)
+            } else {
+                assets.iter().find(|a| asset_name(a).ends_with(".apk"))
+            };
 
             if let Some(exe) = any_exe {
                 if is_trusted_github_download_url(
@@ -735,7 +1032,10 @@ impl GitHubUpdatesClient {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    exe_asset_name = exe.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    exe_asset_name = exe
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
                     exe_size_bytes = exe
                         .get("size")
                         .and_then(|v| v.as_f64())
@@ -753,7 +1053,10 @@ impl GitHubUpdatesClient {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    apk_asset_name = apk.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    apk_asset_name = apk
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
                     apk_size_bytes = apk
                         .get("size")
                         .and_then(|v| v.as_f64())
@@ -787,7 +1090,9 @@ impl GitHubUpdatesClient {
                 .map(|s| s.to_string())
                 .or_else(|| {
                     if !latest_commit_sha.is_empty() {
-                        Some(format!("آخر تحديث ({latest_commit_sha}): {latest_commit_message}"))
+                        Some(format!(
+                            "آخر تحديث ({latest_commit_sha}): {latest_commit_message}"
+                        ))
                     } else {
                         None
                     }
@@ -821,9 +1126,15 @@ impl GitHubUpdatesClient {
         Ok(GitHubUpdateResponse {
             ok: true,
             status: UpdateStatus::Ok,
+            channel: channel.to_string(),
+            is_prerelease,
             latest_version: reported_latest_version,
             has_update,
-            release_tag: if tag_str.is_empty() { None } else { Some(tag_str) },
+            release_tag: if tag_str.is_empty() {
+                None
+            } else {
+                Some(tag_str)
+            },
             release_title,
             release_notes,
             exe_download_url,
@@ -840,7 +1151,11 @@ impl GitHubUpdatesClient {
             } else {
                 None
             },
-            commit_sha: if latest_commit_sha.is_empty() { None } else { Some(latest_commit_sha) },
+            commit_sha: if latest_commit_sha.is_empty() {
+                None
+            } else {
+                Some(latest_commit_sha)
+            },
             date_comparison,
         })
     }
@@ -854,6 +1169,7 @@ impl GitHubUpdatesClient {
             .check_latest_from_github(CheckParams {
                 current_version: target_version,
                 local_published_date: None,
+                channel: None,
             })
             .await;
 
@@ -867,18 +1183,14 @@ impl GitHubUpdatesClient {
         let mut downloaded_files: Vec<GitHubDownloadedFile> = Vec::new();
 
         for &file_path in &files_to_fetch {
-            let url = format!(
-                "https://api.github.com/repos/{repo}/contents/{file_path}"
-            );
+            let url = format!("https://api.github.com/repos/{repo}/contents/{file_path}");
             if let Ok(res) = self.fetch_json(&url).await {
                 if res.is_ok() {
                     if let Some(obj) = res.data.as_ref().filter(|d| d.is_object()) {
                         let size = match obj.get("content") {
                             Some(Value::String(c)) => {
                                 let cleaned = c.replace('\n', "");
-                                B64.decode(&cleaned)
-                                    .map(|b| b.len() as u64)
-                                    .unwrap_or(0)
+                                B64.decode(&cleaned).map(|b| b.len() as u64).unwrap_or(0)
                             }
                             _ => obj.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
                         };
@@ -909,7 +1221,11 @@ impl GitHubUpdatesClient {
             apk_download_url: latest_meta.apk_download_url,
             downloaded_files,
             fetched_at: utc_rfc3339(SystemTime::now(), true),
-            error: if !ok { Some(latest_meta.release_title.clone()) } else { None },
+            error: if !ok {
+                Some(latest_meta.release_title.clone())
+            } else {
+                None
+            },
         }
     }
 }
@@ -928,6 +1244,26 @@ fn current_version_param(params: &CheckParams) -> String {
         DEFAULT_CURRENT_VERSION.to_string()
     } else {
         stripped.to_string()
+    }
+}
+
+fn normalized_channel(channel: Option<&str>) -> &'static str {
+    if channel.is_some_and(|value| value.trim().eq_ignore_ascii_case("preview")) {
+        "preview"
+    } else {
+        "stable"
+    }
+}
+
+fn default_download_url(channel: &str, platform: &str) -> String {
+    let path = match platform {
+        "apk" => "/api/download-apk",
+        _ => "/api/download-exe",
+    };
+    if channel == "preview" {
+        format!("{path}?channel=preview-build")
+    } else {
+        path.to_string()
     }
 }
 
@@ -960,13 +1296,9 @@ fn utc_rfc3339(now: SystemTime, milliseconds: bool) -> String {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.subsec_millis())
             .unwrap_or(0);
-        format!(
-            "{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.{ms:03}Z"
-        )
+        format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.{ms:03}Z")
     } else {
-        format!(
-            "{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z"
-        )
+        format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
     }
 }
 
@@ -980,19 +1312,15 @@ fn civil_date_string(secs: i64) -> String {
 /// date. Howard Hinnant's `civil_from_days` algorithm (pure integer math).
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
-    let era = if z >= 0 {
-        z
-    } else {
-        z - 146_096
-    } / 146_097;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097).clamp(0, 146_096); // day of era
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365; // year of era
     let doy = doe - 365 * yoe + yoe / 4 - yoe / 100 + yoe / 400; // day of year
     let mp = (5 * doy + 2) / 153; // month proxy
     let (m, d) = if mp < 10 {
-        ( (mp + 3) as u32, (doy - (153 * mp + 2) / 5) as u32 )
+        ((mp + 3) as u32, (doy - (153 * mp + 2) / 5) as u32)
     } else {
-        ( (mp - 9) as u32, (doy - (153 * mp + 2) / 5 + 14) as u32 )
+        ((mp - 9) as u32, (doy - (153 * mp + 2) / 5 + 14) as u32)
     };
     let y = yoe as i64 + era * 400 - if m <= 2 { 1 } else { 0 } + 1969;
     (y, m, d)

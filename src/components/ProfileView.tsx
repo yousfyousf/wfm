@@ -25,6 +25,7 @@ import {
 } from '../utils/telemetrySync';
 import { useLanguage } from '../utils/i18n';
 import { toUserFacingError } from '../utils/userFacingError';
+import { toProviderFacingError } from '../utils/providerError';
 
 interface ProfileViewProps {
   operatorProfile: OperatorProfile;
@@ -117,7 +118,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     } catch (err) {
       setStatusFeedback({
         type: 'error',
-        text: toUserFacingError(err, isEn ? 'Could not compress image.' : 'تعذر ضغط الصورة.', isEn),
+        text: toProviderFacingError(err, isEn ? 'Could not compress image.' : 'تعذر ضغط الصورة.', isEn),
       });
     } finally {
       setIsCompressing(false);
@@ -132,7 +133,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     if (!check.isValid) {
       setStatusFeedback({
         type: 'error',
-        text: check.error || (isEn ? 'Enter valid name and phone.' : 'يرجى إدخال الاسم ورقم الهاتف بشكل صحيح.'),
+        text: toUserFacingError(check.error, isEn ? 'Enter a valid name and phone number.' : 'يرجى إدخال اسم ورقم هاتف صحيحين.', isEn),
       });
       return;
     }
@@ -187,7 +188,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     if (!check.isValid) {
       setRestoreFeedback({
         type: 'error',
-        text: check.error || (isEn ? 'Please enter both name & phone first.' : 'يرجى كتابة الاسم ورقم الهاتف المسجل أولاً.'),
+        text: toUserFacingError(check.error, isEn ? 'Enter your registered name and phone number first.' : 'يرجى إدخال الاسم ورقم الهاتف المسجلين أولاً.', isEn),
       });
       return;
     }
@@ -249,7 +250,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {avatarDataUrl ? (
                 <img
                   src={avatarDataUrl}
-                  alt={name || 'Profile Avatar'}
+                  alt={name || (isEn ? 'Profile photo' : 'الصورة الشخصية')}
                   className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover border-2 border-white/60 dark:border-slate-700 shadow-lg"
                 />
               ) : (
@@ -294,7 +295,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 )}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono-num">
-                {phone || '—'} · {reportsCount} {isEn ? 'local records' : 'سجل محلي'}
+                <bdi dir="ltr">{phone || '—'} · {reportsCount}</bdi> {isEn ? 'local records' : 'سجل محلي'}
               </p>
               {avatarDataUrl && (
                 <button
@@ -337,6 +338,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <input
                   type="text"
                   value={name}
+                  dir="auto"
                   onChange={(e) => setName(e.target.value)}
                   placeholder={isEn ? 'Enter your name' : 'اكتب اسمك الكامل'}
                   className={`w-full min-h-[42px] rounded-xl border border-slate-300/80 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 ${
@@ -373,7 +375,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                {isEn ? 'Short Bio' : 'نبذة تعريفية (Bio)'}
+                {isEn ? 'Short Bio' : 'نبذة مختصرة'}
               </label>
               <span
                 className={`text-[11px] font-mono-num transition-colors ${
@@ -389,6 +391,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               rows={3}
               maxLength={MAX_BIO_LENGTH}
               value={bio}
+              dir="auto"
               onChange={(e) => setBio(e.target.value.slice(0, MAX_BIO_LENGTH))}
               placeholder={
                 isEn

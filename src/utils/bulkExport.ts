@@ -1,6 +1,6 @@
 import type * as ExcelJS from 'exceljs';
 import {loadExcelJS} from './exceljsLazy';
-import type { ActivityLogEntry } from './activityLog';
+import { localizeActivityFieldLabel, localizeActivityTitle, type ActivityLogEntry } from './activityLog';
 import { sortReportsByAssignmentDateAsc, type CustomColumn, type ReportRecord } from './reportLogic';
 import { triggerBlobDownload } from './whatsappShare';
 import { dedupeExportHeaders, sanitizeExcelSheetName } from './excelExportStability';
@@ -170,19 +170,22 @@ async function buildStyledWorkbookBlob(
   });
 }
 
-function getActivityActionArabic(action: ActivityLogEntry['action']): string {
-  if (action === 'create') return 'إضافة';
-  if (action === 'update') return 'تعديل';
-  if (action === 'delete') return 'حذف';
-  return 'استيراد';
+function getActivityActionLabel(action: ActivityLogEntry['action'], isEn = false): string {
+  if (action === 'create') return isEn ? 'Add' : 'إضافة';
+  if (action === 'update') return isEn ? 'Update' : 'تعديل';
+  if (action === 'delete') return isEn ? 'Delete' : 'حذف';
+  return isEn ? 'Import' : 'استيراد';
 }
 
-export function activityLogsToTabular(logs: ActivityLogEntry[]): {
+export function activityLogsToTabular(logs: ActivityLogEntry[], isEn = false): {
   headers: string[];
   rows: Array<Array<string | number>>;
   widths: number[];
 } {
-  const headers = [
+  const headers = isEn ? [
+    '#', 'Action', 'Title', 'Work Order', 'Contractor', 'Report Type', 'Location',
+    'Operator', 'Phone', 'Date', 'Time', 'Details', 'Changes',
+  ] : [
     'م',
     'النوع',
     'العنوان',
@@ -199,8 +202,8 @@ export function activityLogsToTabular(logs: ActivityLogEntry[]): {
   ];
   const rows = logs.map((l, idx) => [
     idx + 1,
-    getActivityActionArabic(l.action),
-    l.title,
+    getActivityActionLabel(l.action, isEn),
+    localizeActivityTitle(l, isEn),
     l.workOrder || '—',
     l.contractor || '—',
     l.reportType || '—',
@@ -211,20 +214,20 @@ export function activityLogsToTabular(logs: ActivityLogEntry[]): {
     l.displayTime || '—',
     l.summary || '',
     (l.changes || [])
-      .map((c) => `${c.label}: ${c.oldValue} -> ${c.newValue}`)
+      .map((c) => `${localizeActivityFieldLabel(c.field, c.label, isEn)}: ${c.oldValue} ${isEn ? '->' : '←'} ${c.newValue}`)
       .join(' | '),
   ]);
   const widths = [6, 10, 26, 18, 16, 16, 18, 18, 15, 13, 12, 34, 34];
   return { headers, rows, widths };
 }
 
-export async function createActivityLogsExcelBlob(logs: ActivityLogEntry[]): Promise<Blob> {
-  const { headers, rows, widths } = activityLogsToTabular(logs);
-  return buildStyledWorkbookBlob('سجل_النشاطات', headers, rows, widths);
+export async function createActivityLogsExcelBlob(logs: ActivityLogEntry[], isEn = false): Promise<Blob> {
+  const { headers, rows, widths } = activityLogsToTabular(logs, isEn);
+  return buildStyledWorkbookBlob(isEn ? 'Activity_Log' : 'سجل_النشاطات', headers, rows, widths, isEn);
 }
 
-export function createActivityLogsCsvBlob(logs: ActivityLogEntry[]): Blob {
-  const { headers, rows } = activityLogsToTabular(logs);
+export function createActivityLogsCsvBlob(logs: ActivityLogEntry[], isEn = false): Blob {
+  const { headers, rows } = activityLogsToTabular(logs, isEn);
   return buildUtf8CsvBlob(headers, rows);
 }
 
@@ -318,10 +321,15 @@ export function createTelemetryEventsCsvBlob(
 
 export function createSelectedReportsCsvBlob(
   reports: ReportRecord[],
-  customColumns: CustomColumn[] = []
+  customColumns: CustomColumn[] = [],
+  isEn = false
 ): Blob {
   const nonImageCustom = customColumns.filter((c) => c.type !== 'image');
-  const headers = [
+  const headers = isEn ? [
+    '#', 'Contractor', 'Report Type', 'Location', 'Work Order', 'Operation Date',
+    'Start Time', 'WhatsApp Time', 'Assignment Date', 'Assignment Time',
+    'Assignment Delay (minutes)', 'Report Issue', 'Assignment Issue',
+  ] : [
     'م',
     'المقاول',
     'نوع البلاغ',

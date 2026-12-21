@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -110,6 +111,34 @@ test('wrong password, name or phone are all rejected identically (null)', () => 
   assert.equal(store.getByDeviceId('dev_b'), null);
 });
 
+test('empty password and missing account both run one scrypt verification', () => {
+  const { store } = registerAndApprove();
+  // Warm the lazy dummy hash before measuring only the verification operation.
+  store.verifyCredentials({ operatorName: 'غير موجود', operatorPhone: '0559999999', password: PASSWORD });
+  const mutableCrypto = crypto as any;
+  const original = mutableCrypto.scryptSync;
+  let calls = 0;
+  mutableCrypto.scryptSync = (...args: any[]) => {
+    calls += 1;
+    return original(...args);
+  };
+  try {
+    assert.equal(
+      store.verifyCredentials({ operatorName: 'أحمد محمد', operatorPhone: '0551111111', password: '' }),
+      null
+    );
+    assert.equal(calls, 1, 'a matched account with an empty password still performs scrypt');
+    calls = 0;
+    assert.equal(
+      store.verifyCredentials({ operatorName: 'غير موجود', operatorPhone: '0559999999', password: '' }),
+      null
+    );
+    assert.equal(calls, 1, 'an unmatched account performs the same scrypt operation');
+  } finally {
+    mutableCrypto.scryptSync = original;
+  }
+});
+
 test('legacy approved user without password sets one on the same identity', () => {
   const store = createUserApprovalStore();
   store.requestAccess({
@@ -181,7 +210,7 @@ test('suspending approval blocks credential login and bumps epoch', () => {
 });
 
 test('owner reset clears the password; force-change keeps it until changed', () => {
-  const { store } = registerAndApprove();
+  const { store, approved } = registerAndApprove();
   const forced = store.ownerResetPassword('dev_a', 'force-change')!;
   assert.equal(forced.passwordResetRequired, true);
   assert.equal(store.verifyPassword(forced, PASSWORD), true);
@@ -192,6 +221,8 @@ test('owner reset clears the password; force-change keeps it until changed', () 
   assert.equal(store.verifyPassword(changed, 'brand new password'), true);
 
   const reset = store.ownerResetPassword('dev_a', 'reset')!;
+  assert.equal(reset.publicId, approved.publicId, 'password reset must not create a new account identity');
+  assert.equal(reset.registeredAt, approved.registeredAt, 'password reset preserves account history');
   assert.equal(reset.passwordHash, undefined);
   assert.equal(reset.passwordResetRequired, true);
   assert.equal(store.toPublicApproval(reset).hasPassword, false);
@@ -204,6 +235,15 @@ test('owner reset clears the password; force-change keeps it until changed', () 
     null,
     'no credential login until the user sets a new password on a bound device'
   );
+
+  const passwordRestored = store.setPassword('dev_a', 'replacement password')!;
+  assert.equal(passwordRestored.publicId, approved.publicId);
+  const credentialLogin = store.verifyCredentials({
+    operatorName: 'أحمد محمد',
+    operatorPhone: '0551111111',
+    password: 'replacement password',
+  });
+  assert.equal(credentialLogin?.publicId, approved.publicId);
 });
 
 test('an access request cannot overwrite an approved password', () => {
@@ -242,4 +282,98 @@ test('approval, password and bound devices survive a server restart', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('owner recovery code is temporary, single-use, identity-preserving, and excluded from projections/backups', () => {
+  const { store, approved } = registerAndApprove();
+  const priorEpoch = approved.epoch || 0;
+  const issuedAt = Date.parse('2026-12-20T00:00:00.000Z');
+  const first = store.issuePasswordRecoveryCode('dev_a', issuedAt)!;
+  assert.ok(first.code.length >= 32);
+  assert.equal(Date.parse(first.expiresAt), issuedAt + 30 * 60 * 1000);
+  assert.ok(!JSON.stringify(store.exportRaw()).includes(first.code));
+  assert.ok(!JSON.stringify(store.exportRaw()).includes('recoveryCodeHash'));
+  assert.ok(!JSON.stringify(store.listRequests()[0]).includes('recoveryCode'));
+
+  const second = store.issuePasswordRecoveryCode('dev_a', issuedAt + 1)!;
+  assert.notEqual(second.code, first.code);
+  assert.equal(
+    store.redeemPasswordRecoveryCode({
+      operatorName: 'أحمد محمد',
+      operatorPhone: '0559999999',
+      recoveryCode: first.code,
+      newPassword: 'recovered password',
+      nowMs: issuedAt + 2,
+    }),
+    null,
+    'wrong phone and replaced code cannot recover the identity'
+  );
+  assert.equal(
+    store.redeemPasswordRecoveryCode({
+      operatorName: 'شخص آخر',
+      operatorPhone: '0551111111',
+      recoveryCode: second.code,
+      newPassword: 'recovered password',
+      nowMs: issuedAt + 2,
+    }),
+    null,
+    'wrong name cannot redeem the code'
+  );
+
+  const recovered = store.redeemPasswordRecoveryCode({
+    operatorName: 'احمد محمد',
+    operatorPhone: '+966551111111',
+    recoveryCode: second.code,
+    newPassword: 'recovered password',
+    nowMs: issuedAt + 2,
+  })!;
+  assert.equal(recovered.publicId, approved.publicId);
+  assert.equal(recovered.registeredAt, approved.registeredAt);
+  assert.equal(recovered.status, 'approved');
+  assert.equal(recovered.epoch, priorEpoch + 1);
+  assert.equal(store.verifyPassword(recovered, 'recovered password'), true);
+  assert.equal(
+    store.redeemPasswordRecoveryCode({
+      operatorName: 'أحمد محمد',
+      operatorPhone: '0551111111',
+      recoveryCode: second.code,
+      newPassword: 'replayed password',
+      nowMs: issuedAt + 3,
+    }),
+    null,
+    'the same code cannot be used a second time'
+  );
+  assert.equal(store.verifyPassword(recovered, 'replayed password'), false);
+});
+
+test('expired recovery codes are rejected and backups cannot reactivate them', () => {
+  const { store, approved } = registerAndApprove();
+  const issuedAt = Date.parse('2026-12-20T00:00:00.000Z');
+  const issued = store.issuePasswordRecoveryCode('dev_a', issuedAt)!;
+  assert.equal(
+    store.redeemPasswordRecoveryCode({
+      operatorName: 'أحمد محمد',
+      operatorPhone: '0551111111',
+      recoveryCode: issued.code,
+      newPassword: 'recovered password',
+      nowMs: issuedAt + 30 * 60 * 1000,
+    }),
+    null
+  );
+  const backup = store.exportRaw();
+  assert.equal(backup[0].recoveryCodeHash, undefined);
+  const restored = createUserApprovalStore();
+  restored.importMerge(backup);
+  const restoredEntry = restored.getByDeviceId('dev_a')!;
+  assert.equal(restoredEntry.recoveryCodeHash, undefined);
+  assert.equal(
+    restored.redeemPasswordRecoveryCode({
+      operatorName: 'أحمد محمد',
+      operatorPhone: '0551111111',
+      recoveryCode: issued.code,
+      newPassword: 'recovered password',
+      nowMs: issuedAt + 1,
+    }),
+    null
+  );
 });

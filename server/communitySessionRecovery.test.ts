@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createOwnerSessionStore } from './securityUtils.ts';
 import { hashDeviceSecret } from './telemetryStore.ts';
+import { detectNewCommunityItems } from '../src/utils/communityNotifications.ts';
 
 const SECRET_A = 'a'.repeat(64);
 const SECRET_B = 'b'.repeat(64);
@@ -97,7 +98,7 @@ test(
       route: string,
       body?: Record<string, unknown>,
       headers: Record<string, string> = {}
-    ): Promise<{ status: number; json: any; text: string }> => {
+    ): Promise<{ status: number; json: any; text: string; cacheControl: string | null }> => {
       const res = await fetch(`${base}${route}`, {
         method,
         headers: { 'content-type': 'application/json', ...headers },
@@ -110,7 +111,7 @@ test(
       } catch {
         // keep raw
       }
-      return { status: res.status, json, text };
+      return { status: res.status, json, text, cacheControl: res.headers.get('cache-control') };
     };
     const registerApproveLogin = async (
       ownerToken: string,
@@ -146,6 +147,7 @@ test(
       let ownerToken = await start('signing-secret-before-republish-0123456789');
       const alice = await registerApproveLogin(ownerToken, 'dev_alice', 'أحمد محمد', '0551111111', SECRET_A);
       const bob = await registerApproveLogin(ownerToken, 'dev_bob', 'سارة خالد', '0552222222', SECRET_B);
+      const charlie = await registerApproveLogin(ownerToken, 'dev_charlie', 'خالد علي', '0554444444', 'c'.repeat(64));
       const aliceHeaders = { 'x-operator-token': alice.token, 'x-device-id': 'dev_alice' };
 
       // Approved user publishes and reads posts + chats.
@@ -159,6 +161,29 @@ test(
       r = await call('GET', '/api/posts?deviceId=dev_alice', undefined, aliceHeaders);
       assert.equal(r.status, 200, r.text);
       assert.ok(JSON.stringify(r.json).includes('منشور تجريبي'));
+      const alicePost = r.json.posts.find((post: any) => post.text.includes('منشور تجريبي'));
+      assert.ok(alicePost?.id);
+      r = await call('GET', '/api/community/posts/read-state');
+      assert.equal(r.status, 401, r.text);
+      r = await call('GET', '/api/community/posts/read-state', undefined, aliceHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.json.initialized, false);
+      r = await call('POST', '/api/community/posts/read-state', {
+        postIds: [alicePost.id],
+        lastSeenPostAt: alicePost.createdAt,
+        initialized: true,
+      }, aliceHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.json.seenPostIds.includes(alicePost.id), true);
+      r = await call('GET', '/api/community/posts/read-state', undefined, {
+        'x-operator-token': bob.token,
+        'x-device-id': 'dev_bob',
+      });
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(r.json.seenPostIds, []);
+      assert.equal(r.json.initialized, false);
+      r = await call('POST', '/api/community/posts/read-state', { postIds: 'not-an-array' }, aliceHeaders);
+      assert.equal(r.status, 400, r.text);
       r = await call('POST', '/api/chat/messages', {
         deviceId: 'dev_alice',
         recipientKey: bob.publicId,
@@ -171,7 +196,69 @@ test(
         'x-device-id': 'dev_bob',
       });
       assert.equal(r.status, 200, r.text);
+      assert.equal(r.cacheControl, 'no-store');
       assert.ok(JSON.stringify(r.json).includes('مرحباً من المحادثات'));
+      r = await call(
+        'GET',
+        `/api/chat/messages?deviceId=dev_bob&peerKey=${encodeURIComponent(alice.publicId)}&limit=40`,
+        undefined,
+        { 'x-operator-token': bob.token, 'x-device-id': 'dev_bob' }
+      );
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.cacheControl, 'no-store');
+      assert.ok(JSON.stringify(r.json).includes('مرحباً من المحادثات'));
+
+      // Groups are visible only to members; hidden-for-me is private to one
+      // account, while the owner can inspect and restore the retained record.
+      r = await call('POST', '/api/groups', {
+        deviceId: 'dev_alice', operatorName: 'أحمد محمد', operatorPhone: '0551111111',
+        title: 'مجموعة البلاغات', memberKeys: [bob.publicId],
+      }, aliceHeaders);
+      assert.equal(r.status, 201, r.text);
+      const groupId = String(r.json.group.id);
+      const bobHeaders = { 'x-operator-token': bob.token, 'x-device-id': 'dev_bob' };
+      const charlieHeaders = { 'x-operator-token': charlie.token, 'x-device-id': 'dev_charlie' };
+      r = await call('POST', `/api/groups/${groupId}/messages`, {
+        deviceId: 'dev_alice', text: 'تحديث خاص بالمجموعة', clientTempId: 'group-http-1',
+      }, aliceHeaders);
+      assert.equal(r.status, 200, r.text);
+      const groupMessageId = String(r.json.message.id);
+      r = await call('GET', `/api/groups/${groupId}/messages?deviceId=dev_bob`, undefined, bobHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.json.messages.some((m: any) => m.id === groupMessageId), true);
+      r = await call('GET', `/api/groups/${groupId}/messages?deviceId=dev_charlie`, undefined, charlieHeaders);
+      assert.equal(r.status, 403, r.text);
+
+      r = await call('POST', `/api/chat/messages/${groupMessageId}/hide`, {
+        deviceId: 'dev_bob', scope: 'me',
+      }, bobHeaders);
+      assert.equal(r.status, 200, r.text);
+      r = await call('GET', `/api/groups/${groupId}/messages?deviceId=dev_bob`, undefined, bobHeaders);
+      assert.equal(r.json.messages.some((m: any) => m.id === groupMessageId), false);
+      r = await call('GET', `/api/groups/${groupId}/messages?deviceId=dev_alice`, undefined, aliceHeaders);
+      assert.equal(r.json.messages.some((m: any) => m.id === groupMessageId), true);
+      r = await call('POST', `/api/chat/messages/${groupMessageId}/hide`, {
+        deviceId: 'dev_bob', scope: 'everyone',
+      }, bobHeaders);
+      assert.equal(r.status, 403, r.text);
+
+      r = await call('POST', `/api/chat/messages/${groupMessageId}/hide`, {
+        deviceId: 'dev_alice', scope: 'everyone',
+      }, aliceHeaders);
+      assert.equal(r.status, 200, r.text);
+      r = await call('GET', '/api/dashboard/groups', undefined, { authorization: `Bearer ${ownerToken}` });
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.json.groups.some((group: any) => group.id === groupId && group.messageCount === 1), true);
+      r = await call('GET', '/api/dashboard/chats', undefined, { authorization: `Bearer ${ownerToken}` });
+      assert.equal(r.status, 200, r.text);
+      const archived = r.json.messages.find((m: any) => m.id === groupMessageId);
+      assert.equal(archived.text, 'تحديث خاص بالمجموعة');
+      assert.ok(archived.hiddenForEveryoneAt);
+      assert.deepEqual(archived.hiddenForMeBy, [bob.publicId]);
+      r = await call('POST', `/api/dashboard/chats/${groupMessageId}/restore`, {}, { authorization: `Bearer ${ownerToken}` });
+      assert.equal(r.status, 200, r.text);
+      r = await call('GET', `/api/groups/${groupId}/messages?deviceId=dev_bob`, undefined, bobHeaders);
+      assert.equal(r.json.messages.some((m: any) => m.id === groupMessageId), true);
 
       // Auto-sync: registration approves automatically; only an owner suspension rejects.
       r = await call('POST', '/api/dashboard/user-requests', {
@@ -298,6 +385,24 @@ test(
       r = await call('GET', '/api/posts?deviceId=dev_alice', undefined, recoveredHeaders);
       assert.equal(r.status, 200, r.text);
       assert.ok(JSON.stringify(r.json).includes('منشور تجريبي'));
+      r = await call('GET', '/api/community/posts/read-state', undefined, recoveredHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.json.seenPostIds.includes(alicePost.id), true);
+      assert.equal(r.json.initialized, true);
+      const restoredReadStateNotifications = detectNewCommunityItems({
+        posts: [alicePost],
+        threads: [],
+        ownKeys: new Set<string>(),
+        seenPostIds: new Set<string>(r.json.seenPostIds),
+        seenThreadSignatures: new Map<string, string>(),
+        isBaseline: false,
+        isPostsBaseline: false,
+        isThreadsBaseline: true,
+        lastSeenPostAt: r.json.lastSeenPostAt,
+        language: 'ar',
+      });
+      assert.deepEqual(restoredReadStateNotifications.notifications, []);
+      assert.equal(restoredReadStateNotifications.unreadPostsDelta, 0);
       r = await call('POST', '/api/posts', {
         deviceId: 'dev_alice',
         operatorName: 'أحمد محمد',

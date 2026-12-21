@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../utils/i18n';
+import { getDashboardClockNow } from '../utils/dashboardClock';
 import {
   addChecklistItemToNote,
   appendBulletToContent,
@@ -105,11 +106,11 @@ export const HighlightedText: React.FC<{
   const chunks = useMemo(() => splitTextWithMatches(text, query), [text, query]);
 
   if (!query.trim()) {
-    return <span className={className}>{text}</span>;
+    return <span dir="auto" className={className}>{text}</span>;
   }
 
   return (
-    <span className={className}>
+    <span dir="auto" className={className}>
       {chunks.map((chunk, idx) =>
         chunk.match ? (
           <mark
@@ -270,7 +271,7 @@ export const CommunityNotesView: React.FC = () => {
   };
 
   const handleDuplicateNote = (source: SamsungNoteItem) => {
-    const now = new Date().toISOString();
+    const now = getDashboardClockNow().toISOString();
     const copy: SamsungNoteItem = {
       ...source,
       id: `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -384,6 +385,7 @@ export const CommunityNotesView: React.FC = () => {
               data-testid="notes-top-search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              dir="auto"
               placeholder={
                 language === 'en'
                   ? 'Smart search: filter by title, content or task keywords in real-time...'
@@ -409,7 +411,7 @@ export const CommunityNotesView: React.FC = () => {
           </div>
 
           {/* Quick Filter Pills */}
-          <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label="Notes filter">
+          <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label={language === 'en' ? 'Notes filter' : 'تصفية الملاحظات'}>
             <button
               type="button"
               data-testid="notes-filter-all-btn"
@@ -513,6 +515,7 @@ export const CommunityNotesView: React.FC = () => {
               data-testid="notes-search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              dir="auto"
               placeholder={language === 'en' ? 'Quick filter notes...' : 'تصفية سريعة للملاحظات...'}
               className={`w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-400 ${
                 isRtl ? 'pr-9 pl-8' : 'pl-9 pr-8'
@@ -584,7 +587,7 @@ export const CommunityNotesView: React.FC = () => {
                     <span className={`w-1.5 shrink-0 ${meta.strip}`} />
                     <div className="p-3 flex-1 min-w-0 space-y-1">
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        <span dir="auto" className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           {note.title.trim() ? (
                             <HighlightedText text={note.title} query={searchQuery} />
                           ) : (
@@ -650,7 +653,7 @@ export const CommunityNotesView: React.FC = () => {
           >
             {/* Editor Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/70 dark:border-slate-700/60">
-              <div className="flex items-center gap-1.5" role="group" aria-label="Note colors">
+              <div className="flex items-center gap-1.5" role="group" aria-label={language === 'en' ? 'Note colors' : 'ألوان الملاحظة'}>
                 {(Object.keys(NOTE_COLOR_META) as NoteThemeColor[]).map((colorKey) => {
                   const meta = NOTE_COLOR_META[colorKey];
                   const active = activeNote.color === colorKey;
@@ -663,7 +666,7 @@ export const CommunityNotesView: React.FC = () => {
                         handleUpdateNote(activeNote.id, (cur) => ({
                           ...cur,
                           color: colorKey,
-                          updatedAt: new Date().toISOString(),
+                          updatedAt: getDashboardClockNow().toISOString(),
                         }))
                       }
                       className={`w-6 h-6 rounded-full ${meta.swatch} cursor-pointer transition-transform ${
@@ -682,7 +685,7 @@ export const CommunityNotesView: React.FC = () => {
                     handleUpdateNote(activeNote.id, (cur) => ({
                       ...cur,
                       pinned: !cur.pinned,
-                      updatedAt: new Date().toISOString(),
+                      updatedAt: getDashboardClockNow().toISOString(),
                     }))
                   }
                   className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold border cursor-pointer transition-colors ${
@@ -710,7 +713,7 @@ export const CommunityNotesView: React.FC = () => {
                     handleUpdateNote(activeNote.id, (cur) => ({
                       ...cur,
                       content: appendBulletToContent(cur.content),
-                      updatedAt: new Date().toISOString(),
+                      updatedAt: getDashboardClockNow().toISOString(),
                     }))
                   }
                   className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold border bg-white/80 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-white cursor-pointer"
@@ -803,11 +806,12 @@ export const CommunityNotesView: React.FC = () => {
                 type="text"
                 data-testid="note-title-input"
                 value={activeNote.title}
+                dir="auto"
                 onChange={(e) =>
                   handleUpdateNote(activeNote.id, (cur) => ({
                     ...cur,
                     title: e.target.value,
-                    updatedAt: new Date().toISOString(),
+                    updatedAt: getDashboardClockNow().toISOString(),
                   }))
                 }
                 placeholder={language === 'en' ? 'Note Title...' : 'عنوان الملاحظة...'}
@@ -831,6 +835,7 @@ export const CommunityNotesView: React.FC = () => {
             {showHighlightPreview ? (
               <div
                 data-testid="note-body-highlight-preview"
+                dir="auto"
                 className="w-full rounded-xl border border-amber-300/80 dark:border-amber-700/80 bg-white/95 dark:bg-slate-900/90 p-4 text-sm leading-relaxed text-slate-800 dark:text-slate-100 min-h-[180px] whitespace-pre-wrap shadow-inner"
               >
                 {activeNote.content.trim() ? (
@@ -847,11 +852,12 @@ export const CommunityNotesView: React.FC = () => {
                   data-testid="note-body-textarea"
                   rows={8}
                   value={activeNote.content}
+                  dir="auto"
                   onChange={(e) =>
                     handleUpdateNote(activeNote.id, (cur) => ({
                       ...cur,
                       content: e.target.value,
-                      updatedAt: new Date().toISOString(),
+                      updatedAt: getDashboardClockNow().toISOString(),
                     }))
                   }
                   placeholder={
@@ -922,7 +928,7 @@ export const CommunityNotesView: React.FC = () => {
                             )
                           }
                           className="text-emerald-600 dark:text-emerald-400 shrink-0 cursor-pointer"
-                          aria-label={item.checked ? 'Uncheck item' : 'Check item'}
+                          aria-label={item.checked ? (language === 'en' ? 'Uncheck item' : 'إلغاء تحديد المهمة') : (language === 'en' ? 'Check item' : 'تحديد المهمة')}
                         >
                           {item.checked ? (
                             <CheckSquare className="w-4 h-4" />
@@ -933,14 +939,15 @@ export const CommunityNotesView: React.FC = () => {
                         <input
                           type="text"
                           value={item.text}
+                          dir="auto"
                           onChange={(e) => {
                             const val = e.target.value;
                             handleUpdateNote(activeNote.id, (cur) => ({
                               ...cur,
                               checklist: cur.checklist.map((c) =>
-                                c.id === item.id ? { ...c, text: val } : c
+                              c.id === item.id ? { ...c, text: val } : c
                               ),
-                              updatedAt: new Date().toISOString(),
+                              updatedAt: getDashboardClockNow().toISOString(),
                             }));
                           }}
                           className={`flex-1 bg-transparent text-xs focus:outline-none ${
@@ -960,10 +967,10 @@ export const CommunityNotesView: React.FC = () => {
                             handleUpdateNote(activeNote.id, (cur) => ({
                               ...cur,
                               checklist: cur.checklist.filter((c) => c.id !== item.id),
-                              updatedAt: new Date().toISOString(),
+                              updatedAt: getDashboardClockNow().toISOString(),
                             }))
                           }
-                          aria-label="Remove task"
+                          aria-label={language === 'en' ? 'Remove task' : 'إزالة المهمة'}
                           className="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -979,6 +986,7 @@ export const CommunityNotesView: React.FC = () => {
                   type="text"
                   data-testid="note-checklist-input"
                   value={newTaskText}
+                  dir="auto"
                   onChange={(e) => setNewTaskText(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import { useLanguage } from '../utils/i18n';
+import { toUserFacingError } from '../utils/userFacingError';
 import {
   changeOperatorPassword,
   loginBoundDeviceWithPassword,
@@ -78,7 +79,7 @@ export const OperatorPasswordGate: React.FC<OperatorPasswordGateProps> = ({
         setMode('change');
         return;
       }
-      setError(result.error || (isEn ? 'Incorrect login data.' : 'بيانات الدخول غير صحيحة.'));
+      setError(toUserFacingError(result.error, isEn ? 'Incorrect login data.' : 'بيانات تسجيل الدخول غير صحيحة.', isEn));
     } finally {
       setBusy(false);
     }
@@ -134,7 +135,7 @@ export const OperatorPasswordGate: React.FC<OperatorPasswordGateProps> = ({
           <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">{hint}</p>
           {(operatorName || operatorPhone) && (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {operatorName}
+              {operatorName ? <bdi dir="auto">{operatorName}</bdi> : null}
               {operatorPhone ? (
                 <span dir="ltr" className="font-mono">
                   {' '}
@@ -154,6 +155,7 @@ export const OperatorPasswordGate: React.FC<OperatorPasswordGateProps> = ({
               id="operator-password-current"
               data-testid="operator-password-current-input"
               type="password"
+              dir="ltr"
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -172,6 +174,7 @@ export const OperatorPasswordGate: React.FC<OperatorPasswordGateProps> = ({
                 id="operator-password-new"
                 data-testid="operator-password-new-input"
                 type="password"
+                dir="ltr"
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
@@ -187,6 +190,7 @@ export const OperatorPasswordGate: React.FC<OperatorPasswordGateProps> = ({
                 id="operator-password-confirm"
                 data-testid="operator-password-confirm-input"
                 type="password"
+                dir="ltr"
                 autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}

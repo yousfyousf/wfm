@@ -132,6 +132,16 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
   const unitMin = isEn ? 'm' : 'د';
+  const displayBreakdownLabel = (label: string) => {
+    if (!isEn) return label;
+    const fixedLabels: Record<string, string> = {
+      'مكتمل التوثيق (قبل وبعد)': 'Fully documented (before and after)',
+      'توثيق جزئي (صورة واحدة)': 'Partially documented (one photo)',
+      'لا يوجد صوره': 'No photos',
+      'غير محدد': 'Unspecified',
+    };
+    return fixedLabels[label] || label;
+  };
   const effectiveThreshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
   const [groupBy, setGroupBy] = useState<'status' | 'contractor'>('status');
   const [scope, setScope] = useState<'all' | 'month'>('all');
@@ -177,13 +187,13 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   const reportTypePieData = useMemo(() => {
     const counts = new Map<string, number>();
     for (const r of scopedReports) {
-      const key = r.reportType.trim() || 'غير محدد';
+      const key = r.reportType.trim() || (isEn ? 'Unspecified' : 'غير محدد');
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     return Array.from(counts.entries())
       .map(([name, value]) => ({ name, value }))
       .sort((a, b) => b.value - a.value);
-  }, [scopedReports]);
+  }, [scopedReports, isEn]);
 
   const breakdown = useMemo(
     () => buildSummaryBreakdown(reports, groupBy, scopedMonth),
@@ -334,6 +344,8 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   return (
     <section
       aria-labelledby="analytics-heading"
+      dir={isRtl ? 'rtl' : 'ltr'}
+      data-testid="reports-analytics-section"
       className="glass-surface rounded-2xl p-4 sm:p-5 space-y-6 transition-colors"
     >
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-white/10">
@@ -892,7 +904,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     }}
                   />
                   <Pie
-                    data={breakdown.map((b) => ({ name: b.label, value: b.count }))}
+                    data={breakdown.map((b) => ({ name: displayBreakdownLabel(b.label), value: b.count }))}
                     dataKey="value"
                     nameKey="name"
                     cx="50%"
@@ -930,7 +942,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                   <div key={item.label} className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                        {item.label}
+                        {displayBreakdownLabel(item.label)}
                       </span>
                       <span className="font-mono-num text-slate-600 dark:text-slate-400 shrink-0">
                         <strong className="text-slate-900 dark:text-slate-100">
@@ -2102,4 +2114,3 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
     </section>
   );
 };
-

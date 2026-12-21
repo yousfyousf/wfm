@@ -1,5 +1,5 @@
 import type { ActivityLogEntry, FieldChange } from './activityLog';
-import { loadIdbValue, saveIdbValue } from './appStorage';
+import { saveIdbValue } from './appStorage';
 import { loadOperatorProfile } from './operatorProfile';
 import type { CustomColumn, ReportRecord } from './reportLogic';
 import {
@@ -9,7 +9,11 @@ import {
   postJsonToBackendEndpoints,
 } from './telemetrySync';
 import { CURRENT_APP_VERSION } from './versionTracker';
-import { notifyOutboxChanged, setMemoryPendingCount } from './outboxQueue';
+import {
+  notifyOutboxChanged,
+  readStorageArrayWithFallbackResult,
+  setMemoryPendingCount,
+} from './outboxQueue';
 import { isDefinitiveRejection } from './adaptiveSync';
 
 export type RealtimeSyncActionType =
@@ -62,6 +66,8 @@ const MAX_SYNC_IMAGE_DATA_URL_LENGTH = 250_000;
 const MAX_APPS_SCRIPT_CELL_IMAGE_LEN = 38_000;
 
 let idbQueueWriteChain: Promise<unknown> = Promise.resolve();
+let syncQueueMutationChain: Promise<void> = Promise.resolve();
+let memorySyncQueue: RealtimeSyncEvent[] = [];
 
 function sanitizeReportForSync(
   report?: ReportRecord,
@@ -223,20 +229,39 @@ export function loadSyncQueue(
 export function saveSyncQueue(
   queue: RealtimeSyncEvent[],
   storageKey: string = STORAGE_SYNC_QUEUE_KEY
-): void {
+): Promise<boolean> {
   const bounded = queue.slice(-MAX_SYNC_QUEUE_LENGTH);
+  memorySyncQueue = bounded;
   setMemoryPendingCount(storageKey, bounded.length);
+  let localStorageSaved = false;
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(storageKey, JSON.stringify(bounded));
+      localStorageSaved = true;
     } catch {
-      // ignore storage quota errors
+      // IndexedDB below is the durable fallback when quota is reached.
     }
   }
   idbQueueWriteChain = idbQueueWriteChain
     .catch(() => false)
-    .then(() => saveIdbValue(IDB_SYNC_QUEUE_KEY, bounded, { allowEmptyOverwrite: true }));
+    .then(() =>
+      saveIdbValue(IDB_SYNC_QUEUE_KEY, bounded, {
+        allowEmptyOverwrite: true,
+        allowSharpDrop: true,
+      })
+    )
+    .then((idbSaved) => {
+      if (idbSaved && !localStorageSaved && typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(storageKey);
+        } catch {
+          return false;
+        }
+      }
+      return idbSaved;
+    });
   notifyOutboxChanged();
+  return idbQueueWriteChain.then((idbSaved) => localStorageSaved || Boolean(idbSaved));
 }
 
 export function addToSyncQueue(params: {
@@ -254,28 +279,41 @@ export function addToSyncQueue(params: {
   now?: Date;
 }): string {
   const event = createRealtimeSyncEvent(params);
-  const queue = loadSyncQueue();
-  const next = enqueueSyncEvent(queue, event);
-  saveSyncQueue(next);
+  syncQueueMutationChain = syncQueueMutationChain
+    .catch(() => undefined)
+    .then(async () => {
+      const current = await readSyncQueueWithStatus();
+      if (!current.ok) {
+        memorySyncQueue = enqueueSyncEvent(memorySyncQueue, event);
+        setMemoryPendingCount(STORAGE_SYNC_QUEUE_KEY, memorySyncQueue.length);
+        notifyOutboxChanged();
+        return;
+      }
+      await saveSyncQueue(enqueueSyncEvent(current.queue, event));
+    });
   return event.id;
 }
 
 export async function loadSyncQueueWithIdbFallback(): Promise<RealtimeSyncEvent[]> {
-  if (typeof localStorage !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(STORAGE_SYNC_QUEUE_KEY);
-      if (raw !== null) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          return parsed as RealtimeSyncEvent[];
-        }
-      }
-    } catch {
-      // fall through to IDB fallback
-    }
-  }
-  const idb = await loadIdbValue<RealtimeSyncEvent[]>(IDB_SYNC_QUEUE_KEY);
-  return Array.isArray(idb) ? idb : [];
+  const result = await readStorageArrayWithFallbackResult<RealtimeSyncEvent>(
+    STORAGE_SYNC_QUEUE_KEY,
+    IDB_SYNC_QUEUE_KEY
+  );
+  if (!result.ok) return memorySyncQueue;
+  memorySyncQueue = result.value;
+  return result.value;
+}
+
+async function readSyncQueueWithStatus(): Promise<{
+  ok: boolean;
+  queue: RealtimeSyncEvent[];
+}> {
+  const result = await readStorageArrayWithFallbackResult<RealtimeSyncEvent>(
+    STORAGE_SYNC_QUEUE_KEY,
+    IDB_SYNC_QUEUE_KEY
+  );
+  if (result.ok) memorySyncQueue = result.value;
+  return { ok: result.ok, queue: result.ok ? result.value : memorySyncQueue };
 }
 
 export const SYNC_APP_NAME = 'نظام متابعة البلاغات';
@@ -785,10 +823,27 @@ export async function flushSyncQueue(
   }
 
   const runFlush = async (opts?: FlushSyncQueueOptions): Promise<FlushSyncQueueResult> => {
-    const initialQueue =
-      opts?.queue !== undefined
-        ? [...opts.queue]
-        : await loadSyncQueueWithIdbFallback();
+    const loaded = await readSyncQueueWithStatus();
+    const volatileFallback =
+      typeof localStorage === 'undefined' && typeof indexedDB === 'undefined';
+    if (!loaded.ok && !volatileFallback) {
+      return {
+        flushedCount: 0,
+        failedCount: 1,
+        remainingQueue: opts?.queue || memorySyncQueue,
+      };
+    }
+    const byId = new Map<string, RealtimeSyncEvent>();
+    for (const item of [
+      ...(loaded.ok ? loaded.queue : memorySyncQueue),
+      ...(opts?.queue || []),
+    ]) byId.set(item.id, item);
+    const initialQueue = Array.from(byId.values()).slice(-MAX_SYNC_QUEUE_LENGTH);
+    if (opts?.queue !== undefined && initialQueue.length > 0) {
+      if (!(await saveSyncQueue(initialQueue)) && !volatileFallback) {
+        return { flushedCount: 0, failedCount: 1, remainingQueue: initialQueue };
+      }
+    }
 
     if (!initialQueue || initialQueue.length === 0) {
       return { flushedCount: 0, failedCount: 0, remainingQueue: [] };
@@ -803,6 +858,15 @@ export async function flushSyncQueue(
     let failedCount = 0;
 
     for (const item of initialQueue) {
+      const latest = await readSyncQueueWithStatus();
+      if (!latest.ok && !volatileFallback) {
+        failedCount += 1;
+        break;
+      }
+      const latestQueue = latest.ok ? latest.queue : memorySyncQueue;
+      workingQueue = latestQueue.length > 0 ? latestQueue : workingQueue;
+      if (!workingQueue.some((queued) => queued.id === item.id)) continue;
+
       const outcome = await dispatchDashboardWebhookEvent(item, {
         timeoutMs: opts?.timeoutMs,
         googleDriveWebhookUrl: opts?.googleDriveWebhookUrl,
@@ -811,14 +875,36 @@ export async function flushSyncQueue(
       });
 
       if (outcome.ok) {
-        workingQueue = dequeueSyncEvent(workingQueue, item.id);
-        saveSyncQueue(workingQueue);
+        const current = await readSyncQueueWithStatus();
+        if (!current.ok && !volatileFallback) {
+          failedCount += 1;
+          break;
+        }
+        workingQueue = dequeueSyncEvent(
+          current.ok ? current.queue : memorySyncQueue.length > 0 ? memorySyncQueue : workingQueue,
+          item.id
+        );
+        if (!(await saveSyncQueue(workingQueue)) && !volatileFallback) {
+          failedCount += 1;
+          break;
+        }
         opts?.onQueueUpdated?.(workingQueue);
         opts?.onIssue?.(null);
         flushedCount += 1;
       } else if (shouldDropFailedSyncEvent(item, outcome)) {
-        workingQueue = dequeueSyncEvent(workingQueue, item.id);
-        saveSyncQueue(workingQueue);
+        const current = await readSyncQueueWithStatus();
+        if (!current.ok && !volatileFallback) {
+          failedCount += 1;
+          break;
+        }
+        workingQueue = dequeueSyncEvent(
+          current.ok ? current.queue : memorySyncQueue.length > 0 ? memorySyncQueue : workingQueue,
+          item.id
+        );
+        if (!(await saveSyncQueue(workingQueue)) && !volatileFallback) {
+          failedCount += 1;
+          break;
+        }
         opts?.onQueueUpdated?.(workingQueue);
         opts?.onIssue?.(
           outcome.error
@@ -827,12 +913,20 @@ export async function flushSyncQueue(
         );
         failedCount += 1;
       } else {
+        const current = await readSyncQueueWithStatus();
+        if (!current.ok && !volatileFallback) {
+          failedCount += 1;
+          break;
+        }
         workingQueue = markSyncEventFailed(
-          workingQueue,
+          current.ok ? current.queue : memorySyncQueue.length > 0 ? memorySyncQueue : workingQueue,
           item.id,
           outcome.error || 'retry_pending'
         );
-        saveSyncQueue(workingQueue);
+        if (!(await saveSyncQueue(workingQueue)) && !volatileFallback) {
+          failedCount += 1;
+          break;
+        }
         opts?.onQueueUpdated?.(workingQueue);
         opts?.onIssue?.(
           outcome.error
@@ -873,7 +967,3 @@ export async function flushSyncQueue(
   activeSyncFlushPromise = masterPromise;
   return masterPromise;
 }
-
-
-
-

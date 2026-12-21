@@ -4,6 +4,8 @@ import {
   compareReportChanges,
   createActivityEntry,
   formatLogsForTextExport,
+  localizeActivityFieldLabel,
+  localizeActivityTitle,
   type ActivityLogEntry,
 } from './activityLog';
 import { INITIAL_SEED_REPORTS, type ReportRecord } from './reportLogic';
@@ -95,4 +97,29 @@ test('formatLogsForTextExport formats multiple activities into clear Arabic repo
   assert.ok(exported.includes('سجل النشاطات وتتبع التعديلات'));
   assert.ok(exported.includes('15027062015550'));
   assert.ok(exported.includes('الموقع: من "حائل" إلى "الودي"'));
+});
+
+test('activity localization translates generated labels while preserving summaries, values, and custom labels', () => {
+  const entry = createActivityEntry({
+    action: 'update',
+    workOrder: 'WO-123',
+    summary: 'ملخص حر كما أدخله المستخدم',
+    changes: [
+      { field: 'location', label: 'الموقع', oldValue: 'حائل', newValue: 'الودي' },
+      { field: 'custom_neighborhood', label: 'اسم عمود خاص', oldValue: 'حي قديم', newValue: 'حي جديد' },
+    ],
+  });
+  assert.equal(localizeActivityTitle(entry, false), 'تعديل البلاغ (WO-123)');
+  assert.equal(localizeActivityTitle(entry, true), 'Update report (WO-123)');
+  assert.equal(localizeActivityFieldLabel('location', 'الموقع', true), 'Location');
+  assert.equal(localizeActivityFieldLabel('custom_neighborhood', 'اسم عمود خاص', true), 'اسم عمود خاص');
+
+  const english = formatLogsForTextExport([entry], 'en');
+  assert.ok(english.includes('Title: Update report (WO-123)'));
+  assert.ok(english.includes('Details: ملخص حر كما أدخله المستخدم'));
+  assert.ok(english.includes('Location: from "حائل" to "الودي"'));
+  assert.ok(english.includes('اسم عمود خاص: from "حي قديم" to "حي جديد"'));
+
+  const customEntry: ActivityLogEntry = { ...entry, title: 'عنوان حر من إصدار سابق' };
+  assert.equal(localizeActivityTitle(customEntry, true), 'عنوان حر من إصدار سابق');
 });

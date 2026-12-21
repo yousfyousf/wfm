@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseNominatimPlace, placeProposalFor, applyPlaceProposals, reverseGeocodePlace } from './reverseGeocode';
+import { parseNominatimPlace, placeProposalFor, applyPlaceProposals, needsMapPlaceNames, reverseGeocodePlace } from './reverseGeocode';
 import type { CustomerRecord } from './customerInfoTemplate';
 
 const rec = (patch: Partial<CustomerRecord> = {}): CustomerRecord => ({
@@ -40,6 +40,29 @@ test('proposal never overwrites manual district/street; apply only approved + pr
   assert.equal(applied.records[0].street, 'شارع الملك فهد');
   assert.equal(applied.records[0].districtManual, true);
   assert.equal(applied.records[0].streetManual, true);
+});
+
+test('map fill only needs geocoding for records with an empty district or street', () => {
+  assert.equal(needsMapPlaceNames(rec()), true);
+  assert.equal(needsMapPlaceNames(rec({ district: 'حي النخيل', street: 'شارع الملك فهد' })), false);
+  assert.equal(needsMapPlaceNames(rec({ district: 'حي النخيل', street: '   ' })), true);
+});
+
+test('fill-only proposals preserve existing fields and later manual edits', () => {
+  const place = { district: 'حي آخر', street: 'شارع الخريطة', area: 'الغزالة', display: '' };
+  const original = rec({ district: 'حي موجود', street: '' });
+  const proposal = placeProposalFor(original, place, true)!;
+  assert.equal(proposal.proposedDistrict, 'حي موجود');
+  assert.equal(proposal.proposedStreet, 'شارع الخريطة');
+  const filled = applyPlaceProposals([original], [proposal], new Set(['1']));
+  assert.equal(filled.records[0].district, 'حي موجود');
+  assert.equal(filled.records[0].street, 'شارع الخريطة');
+  const changed = rec({ district: 'حي موجود', street: 'تعديل جديد', streetManual: true });
+  const preserved = applyPlaceProposals([changed], [proposal], new Set(['1']));
+  assert.equal(preserved.changed, 0);
+  assert.equal(preserved.records[0].street, 'تعديل جديد');
+  const noMapStreet = placeProposalFor(rec({ district: '', street: 'شارع موجود' }), { ...place, street: '' });
+  assert.equal(noMapStreet?.proposedStreet, 'شارع موجود');
 });
 
 test('reverseGeocodePlace caches by rounded coords and asks Arabic', async () => {

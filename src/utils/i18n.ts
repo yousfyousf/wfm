@@ -263,7 +263,7 @@ export type TranslationKey = keyof typeof TRANSLATIONS.ar;
 
 export function getTranslation(key: TranslationKey, lang: SupportedLanguage = 'ar'): string {
   const dict = TRANSLATIONS[lang] || TRANSLATIONS.ar;
-  return dict[key] || TRANSLATIONS.ar[key] || key;
+  return dict[key] ?? TRANSLATIONS.ar[key] ?? key;
 }
 
 export function useLanguage() {

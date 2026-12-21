@@ -68,6 +68,15 @@ export interface WhatsAppSettings {
   updatedAt: string;
 }
 
+export const MAX_AI_API_KEY_LENGTH = 8192;
+export const MAX_ENCRYPTED_AI_KEY_LENGTH = 12_000;
+
+export function isValidAiApiKey(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const value = raw.trim();
+  return value.length >= 10 && value.length <= MAX_AI_API_KEY_LENGTH && /^[\x21-\x7e]+$/.test(value);
+}
+
 export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
   const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return {
@@ -112,8 +121,8 @@ export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
       : {}),
     ...(typeof m.lastAlertAt === 'string' ? { lastAlertAt: m.lastAlertAt } : {}),
     dailyExportEmail: '',
-    ...(sanitizeTextField(m.geminiApiKeyEnc, 600)
-      ? { geminiApiKeyEnc: sanitizeTextField(m.geminiApiKeyEnc, 600) }
+    ...(sanitizeTextField(m.geminiApiKeyEnc, MAX_ENCRYPTED_AI_KEY_LENGTH)
+      ? { geminiApiKeyEnc: sanitizeTextField(m.geminiApiKeyEnc, MAX_ENCRYPTED_AI_KEY_LENGTH) }
       : {}),
     ...(Array.isArray(m.aiApiKeys)
       ? {
@@ -129,7 +138,7 @@ export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
               ...(sanitizeTextField(e.model, 120)
                 ? { model: sanitizeTextField(e.model, 120) }
                 : {}),
-              keyEnc: sanitizeTextField(e.keyEnc, 600),
+              keyEnc: sanitizeTextField(e.keyEnc, MAX_ENCRYPTED_AI_KEY_LENGTH),
               enabled: e.enabled !== false,
               ...(typeof e.addedAt === 'string' && !Number.isNaN(Date.parse(e.addedAt))
                 ? { addedAt: new Date(e.addedAt).toISOString() }

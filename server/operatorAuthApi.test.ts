@@ -11,6 +11,7 @@ import { createUserApprovalStore, hashDeviceSecret } from './telemetryStore.ts';
 const SECRET_A = 'a'.repeat(64);
 const SECRET_B = 'b'.repeat(64);
 const SECRET_LEGACY = 'c'.repeat(64);
+const SECRET_OWNER_APPROVAL = 'd'.repeat(64);
 const PASSWORD = 'correct horse battery';
 const SIGNING_SECRET = 'operator-auth-api-test-secret';
 
@@ -31,6 +32,10 @@ test(
   { timeout: 120_000 },
   async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wfm-operator-api-'));
+    fs.writeFileSync(
+      path.join(dataDir, 'registered-users.json'),
+      JSON.stringify([{ email: 'registered@example.com', name: 'Registered Test', status: 'active' }])
+    );
     // Seed a legacy approved user without a password.
     const seed = createUserApprovalStore({
       persistFilePath: path.join(dataDir, 'user-approvals.json'),
@@ -62,6 +67,10 @@ test(
           PORT: String(port),
           DATA_DIR: dataDir,
           DASHBOARD_SECRET_KEY: SIGNING_SECRET,
+          RESEND_API_KEY: '',
+          SMTP_HOST: '',
+          SMTP_USER: '',
+          SMTP_PASS: '',
           DATABASE_URL: '',
           SQL_HOST: '',
           SQL_USER: '',
@@ -111,7 +120,74 @@ test(
       }
       assert.ok(ready, `server did not start:\n${serverLog}`);
 
-      // 1) Auto-sync: first registration needs name + phone only (password optional) and is approved automatically.
+      const otpFirst = await call('POST', '/api/dashboard/request-otp', {
+        email: 'registered@example.com',
+      });
+      const otpRepeat = await call('POST', '/api/dashboard/request-otp', {
+        email: 'registered@example.com',
+      });
+      const otpUnknown = await call('POST', '/api/dashboard/request-otp', {
+        email: 'unknown@example.com',
+      });
+      assert.equal(otpFirst.status, 200);
+      assert.equal(otpRepeat.status, 200);
+      assert.equal(otpUnknown.status, 200);
+      assert.equal(otpFirst.json.ok, true);
+      assert.equal(otpFirst.json.sessionToken, undefined, 'an ordinary user cannot create a Dashboard session with email OTP');
+      assert.deepEqual(otpRepeat.json, otpUnknown.json, 'registered and unknown accounts receive the same generic owner-only response');
+
+      for (const badKey of ['short', 'k'.repeat(8193), 'valid-prefix\ninvalid']) {
+        const invalidAiKey = await call(
+          'PATCH',
+          '/api/dashboard/whatsapp-settings',
+          { geminiApiKey: badKey },
+          ownerHeaders
+        );
+        assert.equal(invalidAiKey.status, 400);
+        assert.equal(invalidAiKey.json.code, 'invalid_ai_api_key');
+      }
+
+      // Even a legacy manual-approval flag cannot delay ordinary sync.
+      // The first device is approved automatically, but a session still needs
+      // this device's secret rather than the phone/device id alone.
+      let autoSyncRequest = await call('POST', '/api/sync-requests', {
+        userKey: 'dev_auto_sync',
+        deviceId: 'dev_auto_sync',
+        operatorName: 'مزامنة تلقائية',
+        operatorPhone: '0557777777',
+        deviceSecretHash: hashDeviceSecret(SECRET_OWNER_APPROVAL),
+        password: PASSWORD,
+        requireOwnerApproval: true,
+      });
+      assert.equal(autoSyncRequest.status, 200);
+      assert.equal(autoSyncRequest.json.status, 'approved');
+      assert.equal(autoSyncRequest.json.hasPassword, true);
+      assert.ok(!autoSyncRequest.text.includes(PASSWORD));
+      autoSyncRequest = await call('GET', '/api/user-approval/status?userKey=dev_auto_sync', undefined, {
+        'x-device-secret': SECRET_OWNER_APPROVAL,
+      });
+      assert.equal(autoSyncRequest.json.status, 'approved');
+      autoSyncRequest = await call('POST', '/api/operator/session', {
+        deviceId: 'dev_auto_sync',
+        operatorPhone: '0557777777',
+      });
+      assert.equal(autoSyncRequest.status, 401);
+      assert.equal(autoSyncRequest.json.code, 'device_secret_required');
+      autoSyncRequest = await call('POST', '/api/operator/session', {
+        deviceId: 'dev_auto_sync',
+        operatorPhone: '0557777777',
+      }, { 'x-device-secret': SECRET_OWNER_APPROVAL });
+      assert.equal(autoSyncRequest.status, 200);
+      assert.ok(autoSyncRequest.json.operatorToken);
+
+      const sessionFromPhoneAndUnknownDevice = await call('POST', '/api/operator/session', {
+        deviceId: 'dev_unknown_session',
+        operatorPhone: '0557777777',
+      });
+      assert.equal(sessionFromPhoneAndUnknownDevice.status, 403);
+      assert.notEqual(sessionFromPhoneAndUnknownDevice.json.code, undefined);
+
+      // 1) Ordinary first registration requires a valid password and is approved automatically.
       let r = await call('POST', '/api/dashboard/user-requests', {
         userKey: 'dev_new',
         deviceId: 'dev_new',
@@ -120,6 +196,19 @@ test(
       });
       assert.equal(r.status, 400);
       assert.equal(r.json.code, 'registration_fields_required');
+
+      for (const invalidPassword of [undefined, '   ', '12345']) {
+        r = await call('POST', '/api/dashboard/user-requests', {
+          userKey: 'dev_new',
+          deviceId: 'dev_new',
+          operatorName: 'أحمد محمد',
+          operatorPhone: '0551111111',
+          deviceSecretHash: hashDeviceSecret(SECRET_A),
+          ...(invalidPassword === undefined ? {} : { password: invalidPassword }),
+        });
+        assert.equal(r.status, 400);
+        assert.match(r.json.code, /^registration_password_(required|invalid)$/);
+      }
 
       r = await call('POST', '/api/dashboard/user-requests', {
         userKey: 'dev_new',
@@ -209,7 +298,23 @@ test(
       assert.ok(r.json.operatorToken);
 
       // 6) New device: wrong data rejected generically, correct data binds
-      // and logs in without owner approval.
+      // and logs in with the account password.
+      const syncRequestFromUntrustedDevice = await call('POST', '/api/sync-requests', {
+        userKey: 'dev_untrusted',
+        deviceId: 'dev_untrusted',
+        operatorName: 'أحمد محمد',
+        operatorPhone: '0551111111',
+        password: PASSWORD,
+        deviceSecretHash: hashDeviceSecret(SECRET_B),
+      });
+      assert.equal(syncRequestFromUntrustedDevice.status, 409);
+      assert.equal(syncRequestFromUntrustedDevice.json.code, 'credential_login_required');
+      const untrustedSession = await call('POST', '/api/operator/session', {
+        deviceId: 'dev_untrusted',
+        operatorPhone: '0551111111',
+      });
+      assert.equal(untrustedSession.status, 403);
+
       const wrongPassword = await call(
         'POST',
         '/api/operator/login',
@@ -280,6 +385,91 @@ test(
       );
       assert.equal(r.status, 200);
       assert.ok(r.json.operatorToken);
+
+      // Recovery code is owner-issued, temporary, and usable from an unbound device.
+      r = await call('GET', '/api/dashboard/user-requests', undefined, ownerHeaders);
+      const legacyPublicId = r.json.requests.find((x: any) => x.userKey === 'dev_legacy')?.publicId;
+      assert.ok(legacyPublicId);
+      const unauthorizedIssue = await call(
+        'POST',
+        '/api/dashboard/users/dev_legacy/password/recovery-code',
+        {}
+      );
+      assert.equal(unauthorizedIssue.status, 401);
+
+      const firstRecovery = await call(
+        'POST',
+        '/api/dashboard/users/dev_legacy/password/recovery-code',
+        {},
+        ownerHeaders
+      );
+      assert.equal(firstRecovery.status, 200);
+      assert.equal(firstRecovery.json.code.length, 32);
+      assert.ok(firstRecovery.json.expiresAt);
+      const secondRecovery = await call(
+        'POST',
+        '/api/dashboard/users/dev_legacy/password/recovery-code',
+        {},
+        ownerHeaders
+      );
+      assert.equal(secondRecovery.status, 200);
+      assert.notEqual(secondRecovery.json.code, firstRecovery.json.code);
+
+      let recoveryAttempt = await call('POST', '/api/operator/password/recover', {
+        operatorName: 'مستخدم قديم',
+        operatorPhone: '0552222222',
+        recoveryCode: firstRecovery.json.code,
+        newPassword: 'recovered password',
+      });
+      assert.equal(recoveryAttempt.status, 401, 'replacement invalidates previous code');
+      assert.equal(recoveryAttempt.json.code, 'invalid_credentials');
+      const genericRecoveryError = recoveryAttempt.json.error;
+      recoveryAttempt = await call('POST', '/api/operator/password/recover', {
+        operatorName: 'اسم غير صحيح',
+        operatorPhone: '0552222222',
+        recoveryCode: secondRecovery.json.code,
+        newPassword: 'recovered password',
+      });
+      assert.equal(recoveryAttempt.status, 401);
+      assert.equal(recoveryAttempt.json.error, genericRecoveryError);
+
+      recoveryAttempt = await call('POST', '/api/operator/password/recover', {
+        operatorName: 'مستخدم قديم',
+        operatorPhone: '0552222222',
+        recoveryCode: secondRecovery.json.code,
+        newPassword: 'recovered password',
+      });
+      assert.equal(recoveryAttempt.status, 200);
+      assert.equal(recoveryAttempt.json.ok, true);
+      assert.ok(!recoveryAttempt.text.includes(secondRecovery.json.code));
+      assert.ok(!recoveryAttempt.text.includes('recoveryCodeHash'));
+      r = await call('POST', '/api/operator/login', {
+        deviceId: 'dev_recovered',
+        operatorName: 'مستخدم قديم',
+        operatorPhone: '0552222222',
+        password: 'recovered password',
+        deviceSecretHash: hashDeviceSecret(SECRET_B),
+      }, { 'x-device-secret': SECRET_B });
+      assert.equal(r.status, 200);
+      assert.ok(r.json.operatorToken);
+      const recoveredStatus = await call('GET', '/api/user-approval/status?userKey=dev_recovered', undefined, {
+        'x-device-secret': SECRET_B,
+      });
+      assert.equal(recoveredStatus.json.status, 'approved');
+      r = await call('GET', '/api/dashboard/user-requests', undefined, ownerHeaders);
+      const recoveredPublicId = r.json.requests.find((x: any) => x.userKey === 'dev_legacy')?.publicId;
+      assert.equal(recoveredPublicId, legacyPublicId);
+      const replay = await call('POST', '/api/operator/password/recover', {
+        operatorName: 'مستخدم قديم',
+        operatorPhone: '0552222222',
+        recoveryCode: secondRecovery.json.code,
+        newPassword: 'replayed password',
+      });
+      assert.equal(replay.status, 401);
+      assert.equal(replay.json.code, 'invalid_credentials');
+      r = await call('GET', '/api/dashboard/user-requests', undefined, ownerHeaders);
+      assert.ok(!r.text.includes('recoveryCodeHash'));
+      assert.ok(!r.text.includes('recoveryCodeExpiresAt'));
 
       // 8) Owner force-change, then reset; dashboard never shows the password.
       r = await call(
@@ -378,7 +568,7 @@ test(
           {
             deviceId: 'dev_lock',
             operatorName: 'مستخدم قديم',
-            operatorPhone: '0552222222',
+            operatorPhone: '0553333333',
             password: 'wrong password',
             deviceSecretHash: hashDeviceSecret(SECRET_B),
           },
@@ -392,7 +582,7 @@ test(
         {
           deviceId: 'dev_lock',
           operatorName: 'مستخدم قديم',
-          operatorPhone: '0552222222',
+          operatorPhone: '0553333333',
           password: PASSWORD,
           deviceSecretHash: hashDeviceSecret(SECRET_B),
         },
@@ -400,6 +590,61 @@ test(
       );
       assert.equal(r.status, 429);
       assert.equal(r.json.code, 'credential_locked');
+
+      // 11) Deletion bans every device bound to the identity. A fresh phone
+      // and user key cannot bypass the ban; after the owner unbans, valid
+      // password registration is approved automatically without dashboard review.
+      r = await call('DELETE', '/api/dashboard/users/dev_new', undefined, ownerHeaders);
+      assert.equal(r.status, 200);
+      assert.equal(r.json.banned, true);
+      assert.equal(r.json.deletedApproval, true);
+
+      r = await call('POST', '/api/dashboard/user-requests', {
+        userKey: 'dev_new_fresh_key',
+        deviceId: 'dev_b',
+        operatorName: 'أحمد محمد',
+        operatorPhone: '0559999999',
+        password: PASSWORD,
+        deviceSecretHash: hashDeviceSecret(SECRET_B),
+      });
+      assert.equal(r.status, 403);
+      assert.equal(r.json.code, 'user_banned');
+
+      r = await call('POST', '/api/dashboard/users/dev_new/unban', {}, ownerHeaders);
+      assert.equal(r.status, 200);
+      assert.equal(r.json.unbanned, true);
+
+      r = await call('POST', '/api/dashboard/user-requests', {
+        userKey: 'dev_new_returned',
+        deviceId: 'dev_b',
+        operatorName: 'أحمد محمد',
+        operatorPhone: '0551111111',
+        password: PASSWORD,
+        deviceSecretHash: hashDeviceSecret(SECRET_B),
+      });
+      assert.equal(r.status, 200);
+      assert.equal(r.json.status, 'approved');
+
+      r = await call('GET', '/api/dashboard/sync-requests', undefined, ownerHeaders);
+      assert.equal(r.status, 200);
+      assert.equal(r.json.requests.find((entry: any) => entry.userKey === 'dev_new_returned')?.status, 'approved');
+
+      r = await call('GET', '/api/sync-request/status?userKey=dev_b', undefined, {
+        'x-device-secret': SECRET_B,
+      });
+      assert.equal(r.status, 200);
+      assert.equal(r.json.status, 'approved');
+      assert.equal(r.json.approved, true);
+
+      r = await call('POST', '/api/operator/login', {
+        deviceId: 'dev_b',
+        operatorName: 'أحمد محمد',
+        operatorPhone: '0551111111',
+        password: PASSWORD,
+        deviceSecretHash: hashDeviceSecret(SECRET_B),
+      }, { 'x-device-secret': SECRET_B });
+      assert.equal(r.status, 200);
+      assert.ok(r.json.operatorToken);
     } finally {
       child.kill('SIGTERM');
       await Promise.race([

@@ -27,6 +27,9 @@ test('resolveServerEnvConfig supplies safe defaults when optional env vars are u
   assert.equal(cfg.sqlConfigured, false);
   assert.equal(cfg.githubTokenConfigured, false);
   assert.equal(cfg.geminiConfigured, false);
+  assert.equal(cfg.backupEncryptionKeyConfigured, false);
+  assert.equal(cfg.backupEncryptionKeyInvalid, false);
+  assert.equal(cfg.backupEncryptionKey, '');
   assert.equal(cfg.dashboardSessionTtlDays, 7);
   assert.equal(cfg.appUrl, '');
   assert.equal(cfg.githubRepo, 'yousfyousf/wfm');
@@ -75,6 +78,7 @@ test('resolveServerEnvConfig honors explicit DASHBOARD_SECRET_KEY and merges CSV
 test('getOptionalIntegrationsStatus exposes only booleans and never leaks secret strings', () => {
   const status = getOptionalIntegrationsStatus({
     DASHBOARD_SECRET_KEY: 'secret_val_123456',
+    WFM_BACKUP_ENCRYPTION_KEY: 'a'.repeat(64),
     SMTP_HOST: 'smtp.example.com',
     SMTP_USER: 'mailer',
     SMTP_PASS: 'pass_value',
@@ -85,11 +89,26 @@ test('getOptionalIntegrationsStatus exposes only booleans and never leaks secret
   assert.equal(status.emailConfigured, true);
   assert.equal(status.smtpConfigured, true);
   assert.equal(status.composioConfigured, true);
+  assert.equal(status.backupEncryptionKeyConfigured, true);
 
   const serialized = JSON.stringify(status);
   assert.ok(!serialized.includes('secret_val_123456'));
   assert.ok(!serialized.includes('pass_value'));
   assert.ok(!serialized.includes('cmp_secret_xyz'));
+  assert.ok(!serialized.includes('a'.repeat(64)));
+});
+
+test('backup encryption key is independent, stable, and rejects missing or malformed configuration', () => {
+  const valid = 'aB'.repeat(32);
+  const configured = resolveServerEnvConfig({ WFM_BACKUP_ENCRYPTION_KEY: valid });
+  assert.equal(configured.backupEncryptionKeyConfigured, true);
+  assert.equal(configured.backupEncryptionKey, valid.toLowerCase());
+  assert.equal(configured.backupEncryptionKeyInvalid, false);
+
+  const invalid = resolveServerEnvConfig({ WFM_BACKUP_ENCRYPTION_KEY: 'short' });
+  assert.equal(invalid.backupEncryptionKeyConfigured, false);
+  assert.equal(invalid.backupEncryptionKeyInvalid, true);
+  assert.equal(invalid.backupEncryptionKey, '');
 });
 
 test('env parser utilities handle edge values gracefully', () => {

@@ -168,7 +168,7 @@ export const CommunityGamesPanel: React.FC<{
   };
 
   return (
-    <div data-testid="community-games-panel" className="glass-surface rounded-[1.75rem] p-4 sm:p-5">
+    <div data-testid="community-games-panel" dir={isEn ? 'ltr' : 'rtl'} className="glass-surface rounded-[1.75rem] p-4 sm:p-5">
         <div className="mb-3 flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900 dark:text-white">
             <span className="community-gradient flex h-9 w-9 items-center justify-center rounded-xl text-white">
@@ -520,17 +520,17 @@ const SnakeGame: React.FC<{ isEn: boolean; best?: number; onScore: () => void }>
       />
       <div className="mx-auto grid w-fit grid-cols-3 gap-1.5" dir="ltr">
         <span />
-        <button type="button" aria-label="Up" className={padBtn} onClick={() => setDirection(0, -1)}>
+        <button type="button" aria-label={isEn ? 'Up' : 'أعلى'} className={padBtn} onClick={() => setDirection(0, -1)}>
           <ChevronUp className="h-5 w-5" />
         </button>
         <span />
-        <button type="button" aria-label="Left" className={padBtn} onClick={() => setDirection(-1, 0)}>
+        <button type="button" aria-label={isEn ? 'Left' : 'يسار'} className={padBtn} onClick={() => setDirection(-1, 0)}>
           <ChevronLeft className="h-5 w-5" />
         </button>
-        <button type="button" aria-label="Down" className={padBtn} onClick={() => setDirection(0, 1)}>
+        <button type="button" aria-label={isEn ? 'Down' : 'أسفل'} className={padBtn} onClick={() => setDirection(0, 1)}>
           <ChevronDown className="h-5 w-5" />
         </button>
-        <button type="button" aria-label="Right" className={padBtn} onClick={() => setDirection(1, 0)}>
+        <button type="button" aria-label={isEn ? 'Right' : 'يمين'} className={padBtn} onClick={() => setDirection(1, 0)}>
           <ChevronRight className="h-5 w-5" />
         </button>
       </div>

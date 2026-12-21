@@ -2,8 +2,8 @@
  * قراءة قراءة الفلوميتر من صورته محليًا (يوسف 2026-12-18 06:19):
  * عند إرفاق الصورة يقرأ البرنامج القراءة ويعبّي حقل «بعد» تلقائيًا
  * إن عرفها، ويضغط يوسف حفظ فقط. القراءة المقترحة قابلة للتعديل
- * قبل الحفظ، ولا تعبئة عند الغموض. محلي بالكامل (Tesseract.js
- * المستضاف ذاتيًا عبر meterOcr) — بلا مفتاح API ولا سحابة.
+ * قبل الحفظ، ولا تعبئة عند الغموض. OCR محلي افتراضيًا؛ الرؤية السحابية
+ * لا تعمل إلا بعد موافقة صريحة تخص الصورة الحالية.
  */
 import { ocrPhotoTexts, type OcrAttempt } from './meterOcr';
 import { vlmReadPhoto } from './vlmOcr';
@@ -35,8 +35,11 @@ export function detectTimesTen(text: string | null | undefined): boolean {
 export function detectReadingMultiplier(text: string | null | undefined): 1 | 10 | 100 {
   if (!text) return 1;
   const upper = String(text).toUpperCase();
-  if (/[X×]\s*100\b/.test(upper)) return 100;
-  if (/[X×]\s*10\b/.test(upper)) return 10;
+  // A trailing m is sufficient even when OCR loses the superscript 3.
+  // ×10 is determined by the explicit marking on the meter face, not its model name.
+  const unitBoundary = '(?=\\s*(?:M(?:\\s*[3³])?)?(?:$|[^A-Z0-9]))';
+  if (new RegExp(`[X×]\\s*100${unitBoundary}`).test(upper)) return 100;
+  if (new RegExp(`[X×]\\s*10${unitBoundary}`).test(upper)) return 10;
   return 1;
 }
 
@@ -49,7 +52,7 @@ export function extractFlowmeterReadingsFromOcrText(
   const clean = String(text).toUpperCase().replace(/[OQ]/g, '0')
     // Instantaneous flow rate (66.7 m3/h, 0.00) is never the total.
     .replace(/\d+(?:[.,]\d+)?\s*M\s*[3³]?\s*\/\s*H/g, ' ')
-    .replace(/[X×]\s*(?:100|10)\b/g, ' ');
+    .replace(/[X×]\s*(?:100|10)(?=\s*(?:M(?:\s*[3³])?)?(?:$|[^A-Z0-9]))/g, ' ');
   const byValue = new Map<number, { score: number; raw: number }>();
   const push = (rawValue: number, score: number) => {
     const value = rawValue * multiplier;
@@ -149,6 +152,48 @@ export function decideFlowmeterReading(
   return { value: null, candidates: rivals };
 }
 
+export interface FlowmeterReadingObservation {
+  value: number;
+  /** Whether this source explicitly considered its own reading clear. */
+  confident: boolean;
+}
+
+/**
+ * Reconcile independent vision answers with all local OCR variants.
+ * A model cannot override a rival OCR value; with no local OCR, two
+ * agreeing, clear model answers are required before auto-fill.
+ */
+export function reconcileFlowmeterReadingSources(
+  localVotes: Map<number, { count: number; best: number }>,
+  observations: FlowmeterReadingObservation[]
+): FlowmeterPhotoReading {
+  const local = decideFlowmeterReading(localVotes);
+  const valid = observations.filter((item) => Number.isFinite(item.value) && item.value > 0);
+  const candidates = [...new Set([...local.candidates, ...valid.map((item) => item.value)])].slice(0, 4);
+  // A slim majority of correlated image variants does not make a second
+  // repeated plausible reading safe to discard. Ask for review instead.
+  const repeatedRivals = [...localVotes.values()].filter((vote) => vote.count >= 2 && vote.best >= 70);
+  if (repeatedRivals.length > 1) return { value: null, candidates };
+
+  if (local.value !== null) {
+    if (valid.some((item) => item.value !== local.value)) return { value: null, candidates };
+    return { value: local.value, candidates };
+  }
+  // Existing local rivals mean the photo itself is ambiguous. A model
+  // suggestion, even if clear, is not enough to choose between them.
+  if (local.candidates.length > 0) return { value: null, candidates };
+
+  const clear = valid.filter((item) => item.confident);
+  if (
+    clear.length >= 2 &&
+    clear.every((item) => item.value === clear[0].value) &&
+    valid.every((item) => item.value === clear[0].value)
+  ) {
+    return { value: clear[0].value, candidates };
+  }
+  return { value: null, candidates };
+}
+
 const FLOWMETER_ATTEMPTS: OcrAttempt[] = [
   { crop: null, rotateDeg: 0, scale: 1, threshold: null, psm: '11' },
   { crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 }, rotateDeg: 0, scale: 2, threshold: null, psm: '11' },
@@ -167,13 +212,15 @@ const FLOWMETER_ATTEMPTS: OcrAttempt[] = [
  */
 export async function readFlowmeterPhoto(
   file: File | Blob,
-  before?: number | null
+  before?: number | null,
+  options: { allowCloud?: boolean } = {},
 ): Promise<FlowmeterPhotoReading> {
   const votes = new Map<number, { count: number; best: number }>();
-  // Local OCR and server Gemini run in parallel (Youssef 2026-12-18
-  // 13:25): whichever is confident first wins, neither blocks the
-  // other, and a Gemini failure/timeout leaves the local result.
-  const geminiPromise = readFlowmeterWithGemini(file).catch(() => null);
+  // Cloud comparison is opt-in for this photo; batch/local workflows
+  // remain on-device unless a caller passes an explicit approval.
+  const geminiPromise = options.allowCloud
+    ? readFlowmeterWithGemini(file, { approved: true }).catch(() => null)
+    : Promise.resolve(null);
   const texts = await ocrPhotoTexts(file, FLOWMETER_ATTEMPTS, '0123456789.,TOTALFLOWMETERVCUMULATIVEXx× ');
   for (const text of texts) {
     for (const cand of extractFlowmeterReadingsFromOcrText(text, before)) {
@@ -182,30 +229,29 @@ export async function readFlowmeterPhoto(
       v.best = Math.max(v.best, cand.score);
       votes.set(cand.value, v);
     }
-    // Stop early once a value is already decisive.
-    const decided = decideFlowmeterReading(votes);
-    if (decided.value !== null && decided.candidates.length === 1) return decided;
   }
-  const decided = decideFlowmeterReading(votes);
-  if (decided.value !== null) return decided;
+
   const gemini = await geminiPromise;
-  if (gemini?.reading !== null && gemini?.reading !== undefined && gemini.isClear) {
+  const observations: FlowmeterReadingObservation[] = [];
+  if (gemini?.reading !== null && gemini?.reading !== undefined) {
     const cands = extractFlowmeterReadingsFromOcrText(`${gemini.reading} m3`, before);
     if (cands.length && cands[0].value === gemini.reading) {
-      return { value: gemini.reading, candidates: [gemini.reading, ...decided.candidates] };
+      observations.push({ value: gemini.reading, confident: gemini.isClear });
     }
   }
+  let reconciled = reconcileFlowmeterReadingSources(votes, observations);
+  if (reconciled.value !== null) return reconciled;
+
   // Last resort: light on-device vision model (SmolVLM/WebGPU).
-  // Its answer still passes the same plausibility checks (never
-  // below «قبل», never the flow rate) and only pre-fills the
-  // editable «بعد» field — Youssef presses save.
+  // Its answer is evidence only; it cannot resolve OCR disagreement
+  // alone or auto-fill by itself when local OCR found nothing.
   const vlm = await vlmReadPhoto(file, 'flowmeter').catch(() => null);
   if (vlm) {
     const cands = extractFlowmeterReadingsFromOcrText(`${vlm} m3`, before);
     if (cands.length && cands[0].score >= 70) {
-      return { value: cands[0].value, candidates: [cands[0].value, ...decided.candidates] };
+      observations.push({ value: cands[0].value, confident: true });
     }
-    if (cands.length) return { value: null, candidates: [cands[0].value, ...decided.candidates] };
   }
-  return decided;
+  reconciled = reconcileFlowmeterReadingSources(votes, observations);
+  return reconciled;
 }

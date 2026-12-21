@@ -41,6 +41,14 @@ export function createAdaptivePoller(baseMs: number, capMs = 120_000): AdaptiveP
   };
 }
 
+/**
+ * Active community screens should feel responsive without polling at the
+ * normal-network rate on a weak connection. Failed requests still back off.
+ */
+export function socialPollIntervalMs(recommendedMs: number): number {
+  return Number.isFinite(recommendedMs) && recommendedMs >= 20_000 ? 10_000 : 5_000;
+}
+
 export type CalmSyncState = 'synced' | 'syncing' | 'queued' | 'offline' | 'will-sync-later';
 
 /**

@@ -111,6 +111,30 @@ test('filters by query/month/delay/attachments, sorts chronologically/numericall
   assert.equal(standardPage.totalPages, 1);
 });
 
+test('ordinary filtering skips attachment scans and attachment sorting scans each row once', () => {
+  let reads = 0;
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const row = makeRow(i + 1);
+    const image = i % 2 ? SAMPLE_PNG : '';
+    Object.defineProperty(row, 'beforeImageDataUrl', {
+      get: () => { reads += 1; return image; },
+      enumerable: true,
+    });
+    return row;
+  });
+
+  assert.equal(filterAndSortUserSheetRows(rows, { delayFilter: 'all' }).length, 30);
+  assert.equal(reads, 0);
+  const sorted = filterAndSortUserSheetRows(rows, {
+    delayFilter: 'with_attachments',
+    sortKey: '__attachments__',
+    sortDirection: 'desc',
+  });
+  assert.equal(sorted.length, 16); // the first fixture also has a custom image
+  assert.equal(sorted[0].id, 'row-1');
+  assert.equal(reads, 75); // two reads per empty image, three per present image
+});
+
 test('English mode localizes built-in sheet/column titles and cell units, keys unchanged', () => {
   const r1 = makeRow(1, { beforeImageName: '', assignmentDelayMinutes: 25 });
   const sheetsEn = extractUserWorkspaceSheets(

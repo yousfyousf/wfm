@@ -234,6 +234,7 @@ export const CommunityVideoPlayer: React.FC<CommunityVideoPlayerProps> = ({
     <div
       ref={rootRef}
       data-testid={testId || 'community-video-player'}
+      dir={isEn ? 'ltr' : 'rtl'}
       className={`relative overflow-hidden bg-black ${
         shortsMode ? 'h-full w-full' : 'rounded-[1.25rem] border border-slate-700/40'
       }`}
@@ -323,7 +324,7 @@ export const CommunityVideoPlayer: React.FC<CommunityVideoPlayerProps> = ({
           >
             {isMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
           </button>
-          <span className="font-mono-num text-[11px] text-white/85">
+          <span dir="ltr" className="font-mono-num text-[11px] text-white/85">
             {formatDuration(currentTime)} / {formatDuration(duration)}
           </span>
           <span className="flex-1" />

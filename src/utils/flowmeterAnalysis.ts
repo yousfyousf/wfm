@@ -219,67 +219,80 @@ function fmt(n: number): string {
 }
 
 /** تحليل نصي وتنبيهات تلقائية بصياغة عربية مختصرة. */
-export function buildFlowmeterInsights(analysis: FlowmeterAnalysis): string[] {
+export function buildFlowmeterInsights(analysis: FlowmeterAnalysis, language: 'ar' | 'en' = 'ar'): string[] {
+  const ar = language === 'ar';
   const insights: string[] = [];
   if (analysis.readingsCount === 0) {
-    return [
-      analysis.partialReadingsCount > 0
+    return [analysis.partialReadingsCount > 0
+      ? ar
         ? `لا توجد قراءات كاملة في هذا الشهر بعد؛ توجد ${analysis.partialReadingsCount} قراءة ناقصة (قبل فقط أو بعد فقط) بلا كمية حتى تُكملها.`
-        : 'لا توجد قراءات مسجلة في هذا الشهر بعد؛ سجّل أول قراءة لتظهر المؤشرات والتحليل هنا.',
-    ];
+        : `There are no complete readings this month yet; ${analysis.partialReadingsCount} partial reading(s) (Before or After only) have no quantity until completed.`
+      : ar
+        ? 'لا توجد قراءات مسجلة في هذا الشهر بعد؛ سجّل أول قراءة لتظهر المؤشرات والتحليل هنا.'
+        : 'No readings are saved for this month yet. Add the first reading to see indicators and analysis here.'];
   }
   if (analysis.topRegion) {
-    insights.push(
-      `أعلى منطقة: «${analysis.topRegion.name}» بإجمالي ${fmt(analysis.topRegion.total)} (${fmt(analysis.topRegion.sharePercent)}% من إجمالي الشهر).`
-    );
+    insights.push(ar
+      ? `أعلى منطقة: «${analysis.topRegion.name}» بإجمالي ${fmt(analysis.topRegion.total)} (${fmt(analysis.topRegion.sharePercent)}% من إجمالي الشهر).`
+      : `Top location: “${analysis.topRegion.name}” with ${fmt(analysis.topRegion.total)} (${fmt(analysis.topRegion.sharePercent)}% of the monthly total).`);
   }
   if (analysis.lowestRegion && analysis.lowestRegion.name !== analysis.topRegion?.name) {
-    insights.push(
-      `أقل منطقة معبأة: «${analysis.lowestRegion.name}» بإجمالي ${fmt(analysis.lowestRegion.total)} (${fmt(analysis.lowestRegion.sharePercent)}% من الإجمالي).`
-    );
+    insights.push(ar
+      ? `أقل منطقة معبأة: «${analysis.lowestRegion.name}» بإجمالي ${fmt(analysis.lowestRegion.total)} (${fmt(analysis.lowestRegion.sharePercent)}% من الإجمالي).`
+      : `Lowest filled location: “${analysis.lowestRegion.name}” with ${fmt(analysis.lowestRegion.total)} (${fmt(analysis.lowestRegion.sharePercent)}% of the total).`);
   }
   if (analysis.peakDay) {
-    insights.push(`يوم الذروة: ${analysis.peakDay.date} بإجمالي يومي ${fmt(analysis.peakDay.total)} من ${analysis.peakDay.filledRegions} منطقة.`);
+    insights.push(ar
+      ? `يوم الذروة: ${analysis.peakDay.date} بإجمالي يومي ${fmt(analysis.peakDay.total)} من ${analysis.peakDay.filledRegions} منطقة.`
+      : `Peak day: ${analysis.peakDay.date}, daily total ${fmt(analysis.peakDay.total)} across ${analysis.peakDay.filledRegions} location(s).`);
   }
   if (analysis.lowDay && analysis.lowDay.date !== analysis.peakDay?.date) {
-    insights.push(`أقل يوم معبأ: ${analysis.lowDay.date} بإجمالي يومي ${fmt(analysis.lowDay.total)}.`);
+    insights.push(ar
+      ? `أقل يوم معبأ: ${analysis.lowDay.date} بإجمالي يومي ${fmt(analysis.lowDay.total)}.`
+      : `Lowest filled day: ${analysis.lowDay.date}, daily total ${fmt(analysis.lowDay.total)}.`);
   }
-  insights.push(
-    `اكتمال التعبئة ${analysis.completionPercent}% — عُبّئت ${analysis.filledRegions} من ${analysis.regionsCount} منطقة، و${analysis.readingsCount} قراءة كاملة${
-      analysis.partialReadingsCount > 0
-        ? ` و${analysis.partialReadingsCount} ناقصة بلا كمية`
-        : ''
-    } في ${analysis.filledDaysCount} يوم.`
-  );
+  insights.push(ar
+    ? `اكتمال التعبئة ${analysis.completionPercent}% — عُبّئت ${analysis.filledRegions} من ${analysis.regionsCount} منطقة، و${analysis.readingsCount} قراءة كاملة${analysis.partialReadingsCount > 0 ? ` و${analysis.partialReadingsCount} ناقصة بلا كمية` : ''} في ${analysis.filledDaysCount} يوم.`
+    : `Entry completion ${analysis.completionPercent}% — ${analysis.filledRegions} of ${analysis.regionsCount} locations have entries, with ${analysis.readingsCount} complete reading(s)${analysis.partialReadingsCount > 0 ? ` and ${analysis.partialReadingsCount} partial reading(s) without quantity` : ''} across ${analysis.filledDaysCount} day(s).`);
   if (analysis.unfilledRegions.length > 0) {
-    const names = analysis.unfilledRegions.slice(0, 6).join('، ');
-    insights.push(
-      `مناطق لم تُعبأ بعد (${analysis.unfilledRegions.length}): ${names}${analysis.unfilledRegions.length > 6 ? '…' : ''}.`
-    );
+    const names = analysis.unfilledRegions.slice(0, 6).join(ar ? '، ' : ', ');
+    insights.push(ar
+      ? `مناطق لم تُعبأ بعد (${analysis.unfilledRegions.length}): ${names}${analysis.unfilledRegions.length > 6 ? '…' : ''}.`
+      : `Locations with no entries yet (${analysis.unfilledRegions.length}): ${names}${analysis.unfilledRegions.length > 6 ? '…' : ''}.`);
   }
   if (analysis.negatives.length > 0) {
     const sample = analysis.negatives.slice(0, 3)
-      .map((n) => `«${n.region}» ${n.date} (${fmt(n.quantity)})`)
-      .join('، ');
-    insights.push(`قراءات سالبة (بعد أقل من قبل) عددها ${analysis.negatives.length}: ${sample}${analysis.negatives.length > 3 ? '…' : ''} — راجعها فقد تكون خطأ إدخال أو استبدال عداد.`);
+      .map((n) => `${ar ? `«${n.region}»` : `“${n.region}”`} ${n.date} (${fmt(n.quantity)})`)
+      .join(ar ? '، ' : ', ');
+    insights.push(ar
+      ? `قراءات سالبة (بعد أقل من قبل) عددها ${analysis.negatives.length}: ${sample}${analysis.negatives.length > 3 ? '…' : ''} — راجعها فقد تكون خطأ إدخال أو استبدال عداد.`
+      : `Negative readings (After is below Before): ${analysis.negatives.length}: ${sample}${analysis.negatives.length > 3 ? '…' : ''} — review for entry errors or a meter replacement.`);
   }
   if (analysis.spikes.length > 0) {
     const sample = analysis.spikes.slice(0, 3)
-      .map((s) => `«${s.region}» ${s.date}: ${fmt(s.quantity)} مقابل متوسط يومي ${fmt(s.regionDailyAverage)}`)
-      .join('، ');
-    insights.push(`قفزات شاذة مقارنة بمتوسط المنطقة عددها ${analysis.spikes.length}: ${sample}${analysis.spikes.length > 3 ? '…' : ''}.`);
+      .map((s) => `${ar ? `«${s.region}»` : `“${s.region}”`} ${s.date}: ${fmt(s.quantity)} ${ar ? `مقابل متوسط يومي ${fmt(s.regionDailyAverage)}` : `vs. daily average ${fmt(s.regionDailyAverage)}`}`)
+      .join(ar ? '، ' : ', ');
+    insights.push(ar
+      ? `قفزات شاذة مقارنة بمتوسط المنطقة عددها ${analysis.spikes.length}: ${sample}${analysis.spikes.length > 3 ? '…' : ''}.`
+      : `Unusual spikes compared with the location average (${analysis.spikes.length}): ${sample}${analysis.spikes.length > 3 ? '…' : ''}.`);
   }
   if (analysis.previous.hasData) {
     if (analysis.previous.changePercent !== null) {
-      const dir = analysis.previous.changePercent > 0 ? 'ارتفع' : analysis.previous.changePercent < 0 ? 'انخفض' : 'ثبت';
-      insights.push(
-        `مقارنة بالشهر السابق: ${dir} الإجمالي بنسبة ${fmt(Math.abs(analysis.previous.changePercent))}% (من ${fmt(analysis.previous.total)} إلى ${fmt(analysis.total)}).`
-      );
+      const direction = analysis.previous.changePercent > 0
+        ? (ar ? 'ارتفع' : 'increased')
+        : analysis.previous.changePercent < 0 ? (ar ? 'انخفض' : 'decreased') : (ar ? 'ثبت' : 'was unchanged');
+      insights.push(ar
+        ? `مقارنة بالشهر السابق: ${direction} الإجمالي بنسبة ${fmt(Math.abs(analysis.previous.changePercent))}% (من ${fmt(analysis.previous.total)} إلى ${fmt(analysis.total)}).`
+        : `Compared with the previous month, the total ${direction} by ${fmt(Math.abs(analysis.previous.changePercent))}% (from ${fmt(analysis.previous.total)} to ${fmt(analysis.total)}).`);
     } else {
-      insights.push(`إجمالي الشهر السابق ${fmt(analysis.previous.total)}؛ لا يمكن حساب نسبة التغير لأن أساس المقارنة صفر.`);
+      insights.push(ar
+        ? `إجمالي الشهر السابق ${fmt(analysis.previous.total)}؛ لا يمكن حساب نسبة التغير لأن أساس المقارنة صفر.`
+        : `Previous-month total: ${fmt(analysis.previous.total)}; percentage change cannot be calculated because the comparison baseline is zero.`);
     }
   } else {
-    insights.push('لا توجد بيانات للشهر السابق محلياً، لذا لا تظهر مقارنة شهرية بعد.');
+    insights.push(ar
+      ? 'لا توجد بيانات للشهر السابق محلياً، لذا لا تظهر مقارنة شهرية بعد.'
+      : 'No previous-month data is stored locally, so a month-over-month comparison is not available.');
   }
   return insights;
 }

@@ -28,6 +28,17 @@ export const MAX_MEDIA_ITEMS = 240;
 export const MEDIA_ORPHAN_TTL_MS = 2 * 60 * 60 * 1000; // unattached uploads expire
 export const ALLOWED_VIDEO_MIME_TYPES = ['video/webm', 'video/mp4'] as const;
 
+/** Validate the container signature on new uploads; existing backups stay readable. */
+function hasExpectedVideoSignature(mimeType: string, data: Buffer): boolean {
+  if (mimeType === 'video/webm') {
+    return data.length >= 4 && data.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+  }
+  if (mimeType === 'video/mp4') {
+    return data.length >= 8 && data.toString('ascii', 4, 8) === 'ftyp';
+  }
+  return false;
+}
+
 export interface StoredMediaItem {
   id: string;
   ownerKey: string;
@@ -226,6 +237,9 @@ export function createMediaStore(options?: {
         error: `حجم نسخة الجودة يتجاوز الحد الأقصى (${Math.round(MAX_MEDIA_RENDITION_BYTES / 1024 / 1024)}MB لكل نسخة). قصّر الفيديو أو اختر جودة أقل.`,
       };
     }
+    if (!hasExpectedVideoSignature(mimeType, params.data)) {
+      return { ok: false, status: 415, error: 'بيانات الملف لا تطابق نوع الفيديو المعلن.' };
+    }
     pruneOrphans();
     if (items.size >= MAX_MEDIA_ITEMS || totalBytes() + params.data.length > MAX_MEDIA_TOTAL_BYTES) {
       return {
@@ -302,6 +316,35 @@ export function createMediaStore(options?: {
     return removed;
   };
 
+  const exportSnapshot = (): StoredMediaItem[] =>
+    JSON.parse(JSON.stringify([...items.values()])) as StoredMediaItem[];
+
+  /** Only explicitly selected backup media may return; never replace a newer rendition. */
+  const importBackupMerge = (
+    raw: unknown,
+    options?: { activePostIds?: readonly string[]; selectedMediaIds?: readonly string[] }
+  ): number => {
+    if (!Array.isArray(raw)) return 0;
+    const activePostIds = options?.activePostIds ? new Set(options.activePostIds) : null;
+    const selectedMediaIds = new Set(options?.selectedMediaIds || []);
+    if (selectedMediaIds.size === 0) return 0;
+    let restored = 0;
+    for (const value of raw.slice(0, MAX_MEDIA_ITEMS)) {
+      const item = sanitizeMediaItem(value);
+      if (!item || Buffer.from(item.dataBase64, 'base64').length !== item.sizeBytes) continue;
+      if (!selectedMediaIds.has(item.id)) continue;
+      if (item.postId && activePostIds && !activePostIds.has(item.postId)) continue;
+      const previous = items.get(item.id);
+      if (previous && Date.parse(item.createdAt) < Date.parse(previous.createdAt)) continue;
+      const nextBytes = totalBytes() - (previous?.sizeBytes || 0) + item.sizeBytes;
+      if ((!previous && items.size >= MAX_MEDIA_ITEMS) || nextBytes > MAX_MEDIA_TOTAL_BYTES) continue;
+      items.set(item.id, item);
+      restored += 1;
+    }
+    if (restored > 0) persist();
+    return restored;
+  };
+
   const flushPersistence = async (): Promise<void> => {
     await pendingPersistence;
     if (persistenceError) {
@@ -316,6 +359,8 @@ export function createMediaStore(options?: {
     getMedia,
     attachToPost,
     deleteByPostId,
+    exportSnapshot,
+    importBackupMerge,
     pruneOrphans,
     refreshFromDurable,
     flushPersistence,

@@ -132,6 +132,75 @@ export const SUMMARY_EXCEL_COLUMNS = [
   'وقت إسناد العملية',
 ] as const;
 
+const ENGLISH_REPORT_COLUMN_TITLES: Record<string, string> = {
+  'م': '#',
+  'المقاول': 'Contractor',
+  'نوع البلاغ': 'Report Type',
+  'الموقع': 'Location',
+  'أمر العمل \\ العملية': 'Work Order',
+  'تاريخ العملية': 'Operation Date',
+  'وقت بدء العملية': 'Operation Start Time',
+  'وقت الاستلام بالواتساب': 'WhatsApp Received Time',
+  'تاريخ الإسناد': 'Assignment Date',
+  'وقت إسناد العملية': 'Assignment Time',
+  'مشكلة البلاغ': 'Report Issue',
+  'التسجيل&للاسناد': 'Assignment Delay (minutes)',
+  'مشكلة الإسناد': 'Assignment Issue',
+  'صورة قبل': 'Before Photo',
+  'صورة بعد': 'After Photo',
+};
+
+const ENGLISH_SUMMARY_EXCEL_COLUMNS = [
+  '#',
+  'Contractor',
+  'Location',
+  'Work Order',
+  'Operation Date',
+  'Operation Start Time',
+  'WhatsApp Received Time',
+  'Assignment Date',
+  'Assignment Time',
+] as const;
+
+const ENGLISH_MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+] as const;
+
+const ENGLISH_DAILY_PUMPING_HEADERS: Record<string, string> = {
+  'قبل': 'Before',
+  'بعد': 'After',
+  'الكمية': 'Quantity',
+  'صورة الفلوميتر': 'Flowmeter photo',
+};
+
+export function formatExcelMonthLabel(monthYear: string, language: SupportedLanguage = 'ar'): string {
+  const arabicLabel = formatArabicMonthLabel(monthYear);
+  if (language !== 'en') return arabicLabel;
+  const match = /^(.+) (\d{4})$/.exec(arabicLabel);
+  if (!match) return arabicLabel;
+  const monthIndex = [
+    'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+    'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
+  ].indexOf(match[1]);
+  return monthIndex >= 0 ? `${ENGLISH_MONTH_NAMES[monthIndex]} ${match[2]}` : arabicLabel;
+}
+
+export function localizeDailyPumpingHeader(header: string, language: SupportedLanguage = 'ar'): string {
+  return language === 'en' ? ENGLISH_DAILY_PUMPING_HEADERS[header] ?? header : header;
+}
+
+function localizeGeneratedReportSheetName(name: string, isEn: boolean): string {
+  if (!isEn) return name;
+  if (name === 'البلاغات') return 'Reports';
+  if (name === 'جميع البلاغات') return 'All Reports';
+  if (name === 'غير محدد') return 'Unspecified';
+  if (name === 'أسبوع') return 'Week';
+  const week = /^أسبوع (.+) إلى (.+)$/.exec(name);
+  if (week) return `Week ${week[1]} to ${week[2]}`;
+  return name;
+}
+
 function appendFlowmeterMatrixWorksheet(params: {
   workbook: ExcelJS.Workbook;
   safeName: string;
@@ -216,22 +285,26 @@ function appendFlowmeterMatrixWorksheet(params: {
   });
 
   const monthHeaderLabel = options.selectedMonth
-    ? formatArabicMonthLabel(options.selectedMonth)
+    ? formatExcelMonthLabel(options.selectedMonth, options.language)
     : safeName;
+  const isEnglish = options.language === 'en';
+  const cityOrVillageLabel = isEnglish ? 'City / village name' : 'اسم المدينة/ قرية';
 
   const row1Values: Array<string | number> = isDailyPumping
-    ? ['CITY', 'اسم المدينة/ قرية']
-    : ['اسم المدينة/ قرية'];
+    ? ['CITY', cityOrVillageLabel]
+    : [cityOrVillageLabel];
   const row2Values: Array<string | number> = isDailyPumping
-    ? ['(اختياري)', '']
+    ? [isEnglish ? '(Optional)' : '(اختياري)', '']
     : [''];
   dates.forEach((_d, dIdx) => {
     row1Values.push(isoDates[dIdx]);
     for (let i = 1; i < subCols; i += 1) row1Values.push('');
     if (isDailyPumping) {
-      row2Values.push(DAILY_PUMPING_DAY_SUBCOLUMNS[0], DAILY_PUMPING_DAY_SUBCOLUMNS[1], DAILY_PUMPING_DAY_SUBCOLUMNS[2], DAILY_PUMPING_DAY_SUBCOLUMNS[3]);
+      row2Values.push(...DAILY_PUMPING_DAY_SUBCOLUMNS.map((label) => localizeDailyPumpingHeader(label, options.language)));
     } else {
-      row2Values.push('صوره الفولمياتر', 'قرائة الفلومياتر', 'الكمية المستهلكه');
+      row2Values.push(...(isEnglish
+        ? ['Flowmeter photo', 'Flowmeter reading', 'Consumed quantity']
+        : ['صوره الفولمياتر', 'قرائة الفلومياتر', 'الكمية المستهلكه']));
     }
   });
   row1Values.push(monthHeaderLabel);
@@ -521,7 +594,7 @@ export async function exportReportsToExcelBlob(
       ? { mode: 'selected_month', selectedMonth: targetMonthOrOptions }
       : targetMonthOrOptions ?? { mode: 'all_by_month' };
 
-  workbook.creator = options.programName || 'نظام المتابعة';
+  workbook.creator = options.programName?.trim() || (options.language === 'en' ? 'WFM Follow-up System' : 'نظام المتابعة');
   workbook.created = new Date();
 
   const isSummary = options.exportFormat === 'summary';
@@ -555,9 +628,16 @@ export async function exportReportsToExcelBlob(
       customColumns,
     });
 
+  const isEn = options.language === 'en';
   const rawHeaders = isSummary
-    ? [...SUMMARY_EXCEL_COLUMNS]
-    : resolvedColumns.map((c) => c.title);
+    ? isEn
+      ? [...ENGLISH_SUMMARY_EXCEL_COLUMNS]
+      : [...SUMMARY_EXCEL_COLUMNS]
+    : resolvedColumns.map((c) =>
+        !isFlowmeterMode && isEn && !options.columnTitles?.[c.key] && !c.isCustom
+          ? ENGLISH_REPORT_COLUMN_TITLES[c.key] || c.title
+          : c.title
+      );
   const allHeaders = dedupeExportHeaders(rawHeaders);
   const customColumnWidths = sanitizeColumnWidthsMap(options.columnWidths);
   const lastColLetter = getExcelColumnLetter(allHeaders.length);
@@ -567,8 +647,14 @@ export async function exportReportsToExcelBlob(
     const preferredName =
       sheetEntries.length === 1 && effStyle.customSheetName.trim()
         ? effStyle.customSheetName.trim()
-        : rawName;
-    const safeName = makeUniqueExcelSheetName(preferredName, usedSheetNames, 'البلاغات');
+        : !isFlowmeterMode
+          ? localizeGeneratedReportSheetName(rawName, isEn)
+          : rawName;
+    const safeName = makeUniqueExcelSheetName(
+      preferredName,
+      usedSheetNames,
+      isEn && !isFlowmeterMode ? 'Reports' : 'البلاغات'
+    );
 
     if (isFlowmeterMode) {
       appendFlowmeterMatrixWorksheet({

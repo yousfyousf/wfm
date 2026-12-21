@@ -1,8 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseVlmAnswer } from './vlmOcr';
+import { parseVlmAnswer, shouldRunLocalVlm, VLM_PROMPTS, vlmReadPhoto } from './vlmOcr';
 import { dHashFromPixels, hammingDistanceHex } from './meterBarcode';
 import { findMeterConfirmation, type MeterConfirmations } from './meterBulkJob';
+
+test('local vision model runs only with WebGPU and known adequate resources', async () => {
+  const strong = { hasWebGpu: true, lowSpecMode: false, memoryGb: 8, cores: 8 };
+  assert.equal(shouldRunLocalVlm(strong), true);
+  assert.equal(shouldRunLocalVlm({ ...strong, hasWebGpu: false }), false);
+  assert.equal(shouldRunLocalVlm({ ...strong, lowSpecMode: true }), false);
+  assert.equal(shouldRunLocalVlm({ ...strong, memoryGb: 4 }), false);
+  assert.equal(shouldRunLocalVlm({ ...strong, memoryGb: undefined }), false);
+  assert.equal(shouldRunLocalVlm({ ...strong, cores: 2 }), false);
+  assert.equal(shouldRunLocalVlm({ ...strong, cores: undefined }), false);
+  // In Node (no WebGPU), no model or network is loaded.
+  assert.equal(await vlmReadPhoto(new Blob(), 'meter'), null);
+});
 
 test('VLM meter answer must be exactly 8 digits', () => {
   assert.equal(parseVlmAnswer('meter', '10785052'), '10785052');
@@ -16,6 +29,9 @@ test('VLM flowmeter answer is a plain positive total', () => {
   assert.equal(parseVlmAnswer('flowmeter', '0012937'), '12937');
   assert.equal(parseVlmAnswer('flowmeter', '138153.79'), '138153.79');
   assert.equal(parseVlmAnswer('flowmeter', 'NONE'), null);
+  assert.match(VLM_PROMPTS.flowmeter, /x10 marking on the meter face is clearly visible/);
+  assert.match(VLM_PROMPTS.flowmeter, /regardless of the model/);
+  assert.match(VLM_PROMPTS.flowmeter, /never infer x10 from the model name alone/);
 });
 
 test('VLM GPS answer must be inside Saudi Arabia', () => {

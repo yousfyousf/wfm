@@ -29,6 +29,8 @@ export interface StoredTelemetryEvent {
   id: string;
   eventId?: string;
   sqlRowId?: number;
+  /** Process-local monotonic cursor used only when SQL is unavailable. */
+  localSeq?: number;
   deviceId: string;
   operatorName: string;
   operatorPhone: string;
@@ -46,7 +48,7 @@ export interface StoredTelemetryEvent {
   editedAt?: string;
 }
 
-export type PublicTelemetryEvent = Omit<StoredTelemetryEvent, 'ip'>;
+export type PublicTelemetryEvent = Omit<StoredTelemetryEvent, 'ip' | 'localSeq'>;
 
 export interface TelemetryPatchInput {
   operatorName?: unknown;
@@ -160,7 +162,7 @@ export function sanitizeTelemetryMetadata(
 }
 
 export function toPublicTelemetryEvent(ev: StoredTelemetryEvent): PublicTelemetryEvent {
-  const { ip: _omitIp, ...safeEv } = ev;
+  const { ip: _omitIp, localSeq: _omitLocalSeq, ...safeEv } = ev;
   return safeEv;
 }
 

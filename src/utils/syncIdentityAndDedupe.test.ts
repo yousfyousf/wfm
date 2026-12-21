@@ -172,3 +172,34 @@ test('mergeAccountDeltaRecords reports hasChanges=false when remote equals local
   const digest2 = computeAccountSnapshotDigest({ accountKey: 'acct:noura::966558887766', reports: [r2, r1] });
   assert.equal(digest1, digest2);
 });
+
+test('snapshot digest changes when template schema, template definition, or note content changes', () => {
+  const base = {
+    accountKey: 'acct:noura::966558887766',
+    reports: [],
+    templateSchemas: {
+      tpl_1: { revision: 1, columnTitles: { workOrder: 'أمر العمل' } },
+    },
+    customTemplates: [{ id: 'tpl_1', revision: 1, name: 'القالب' }],
+    notes: [{ id: 'note_1', text: 'الملاحظة الأولى' }],
+  };
+  const original = computeAccountSnapshotDigest(base);
+  const changedSchema = computeAccountSnapshotDigest({
+    ...base,
+    templateSchemas: {
+      tpl_1: { revision: 2, columnTitles: { workOrder: 'رقم أمر العمل' } },
+    },
+  });
+  const changedTemplate = computeAccountSnapshotDigest({
+    ...base,
+    customTemplates: [{ id: 'tpl_1', revision: 2, name: 'اسم أحدث' }],
+  });
+  const changedNote = computeAccountSnapshotDigest({
+    ...base,
+    notes: [{ id: 'note_1', text: 'ملاحظة معدلة' }],
+  });
+
+  assert.notEqual(changedSchema, original);
+  assert.notEqual(changedTemplate, original);
+  assert.notEqual(changedNote, original);
+});

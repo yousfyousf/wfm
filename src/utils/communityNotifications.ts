@@ -9,6 +9,7 @@ export const NOTIF_SOUND_STORAGE_KEY = 'balaghat_notif_sound_enabled_v1';
 export interface CommunityNotificationItem {
   id: string;
   kind: 'post' | 'message';
+  postId?: string;
   title: string;
   body: string;
   createdAt: string;
@@ -126,6 +127,9 @@ export function detectNewCommunityItems(params: {
   seenPostIds: Set<string>;
   seenThreadSignatures: Map<string, string>;
   isBaseline: boolean;
+  isPostsBaseline?: boolean;
+  isThreadsBaseline?: boolean;
+  lastSeenPostAt?: string;
   language: 'ar' | 'en';
 }): {
   notifications: CommunityNotificationItem[];
@@ -138,16 +142,25 @@ export function detectNewCommunityItems(params: {
     seenPostIds,
     seenThreadSignatures,
     isBaseline,
+    isPostsBaseline = isBaseline,
+    isThreadsBaseline = isBaseline,
+    lastSeenPostAt,
     language,
   } = params;
   const notifications: CommunityNotificationItem[] = [];
   let unreadPostsDelta = 0;
+  const lastSeenTime = lastSeenPostAt ? Date.parse(lastSeenPostAt) : NaN;
 
   for (const post of posts) {
     if (!post?.id) continue;
     const alreadySeen = seenPostIds.has(post.id);
     seenPostIds.add(post.id);
-    if (alreadySeen || isBaseline) continue;
+    const postTime = post.createdAt ? Date.parse(post.createdAt) : NaN;
+    // Timestamp is only a coarse watermark: posts created in the same
+    // millisecond must still be checked by ID so a new tie is not skipped.
+    const beforeLastSeen = Number.isFinite(postTime) &&
+      Number.isFinite(lastSeenTime) && postTime < lastSeenTime;
+    if (alreadySeen || beforeLastSeen || isPostsBaseline) continue;
     if (ownKeys.has(post.authorKey)) continue;
 
     unreadPostsDelta += 1;
@@ -155,6 +168,7 @@ export function detectNewCommunityItems(params: {
     notifications.push({
       id: `notif_post_${post.id}`,
       kind: 'post',
+      postId: post.id,
       title:
         language === 'en'
           ? `New post by ${post.authorName || 'Team member'}`
@@ -170,7 +184,7 @@ export function detectNewCommunityItems(params: {
     const sig = `${thread.unreadCount}:${thread.lastMessageAt}:${thread.lastMessageText}`;
     const prevSig = seenThreadSignatures.get(thread.peerKey);
     seenThreadSignatures.set(thread.peerKey, sig);
-    if (isBaseline || thread.unreadCount <= 0) continue;
+    if (isThreadsBaseline || thread.unreadCount <= 0) continue;
 
     const prevUnread = prevSig ? Number(prevSig.split(':')[0] || 0) : 0;
     if (prevSig !== sig && thread.unreadCount >= prevUnread) {

@@ -7,7 +7,19 @@ import {
 } from './mediaStore';
 import { createSocialStore } from './socialStore';
 
-const fakeVideo = (bytes = 2048) => Buffer.alloc(bytes, 7);
+const fakeVideo = (bytes = 2048) => {
+  const data = Buffer.alloc(bytes, 7);
+  data.set([0x1a, 0x45, 0xdf, 0xa3], 0);
+  return data;
+};
+
+const fakeMp4 = (bytes = 2048) => {
+  const data = Buffer.alloc(bytes, 7);
+  data.writeUInt32BE(bytes, 0);
+  data.write('ftyp', 4, 'ascii');
+  data.write('isom', 8, 'ascii');
+  return data;
+};
 
 test('media store enforces mime/size caps and ownership on attach', () => {
   const store = createMediaStore();
@@ -36,6 +48,13 @@ test('media store enforces mime/size caps and ownership on attach', () => {
   if (!added.ok) return;
   assert.equal(added.item.mimeType, 'video/webm');
 
+  const mp4 = createMediaStore().addMedia({
+    ownerKey: 'usr_a',
+    mimeType: 'video/mp4',
+    data: fakeMp4(),
+  });
+  assert.equal(mp4.ok, true);
+
   // Another user cannot attach it; the owner can; re-attach elsewhere fails.
   assert.ok(
     store.attachToPost({ postId: 'post_1', mediaIds: [added.item.id], ownerKey: 'usr_b', isOwner: false })
@@ -50,6 +69,47 @@ test('media store enforces mime/size caps and ownership on attach', () => {
 
   assert.equal(store.deleteByPostId('post_1'), 1);
   assert.equal(store.getMedia(added.item.id), undefined);
+});
+
+test('video upload rejects content whose container signature disagrees with MIME', () => {
+  const store = createMediaStore();
+  const webmBytesDeclaredAsMp4 = store.addMedia({
+    ownerKey: 'usr_a',
+    mimeType: 'video/mp4',
+    data: fakeVideo(32),
+  });
+  const mp4BytesDeclaredAsWebm = store.addMedia({
+    ownerKey: 'usr_a',
+    mimeType: 'video/webm',
+    data: fakeMp4(32),
+  });
+  assert.equal(webmBytesDeclaredAsMp4.ok, false);
+  assert.equal(mp4BytesDeclaredAsWebm.ok, false);
+  if (!webmBytesDeclaredAsMp4.ok) assert.equal(webmBytesDeclaredAsMp4.status, 415);
+  if (!mp4BytesDeclaredAsWebm.ok) assert.equal(mp4BytesDeclaredAsWebm.status, 415);
+  assert.equal(store.stats().count, 0, 'rejected files are not persisted');
+});
+
+test('backup media stays deleted unless each rendition is explicitly selected and its post is active', () => {
+  const original = createMediaStore();
+  const added = original.addMedia({ ownerKey: 'usr_a', mimeType: 'video/webm', data: fakeVideo(32) });
+  assert.equal(added.ok, true);
+  if (!added.ok) return;
+  const second = original.addMedia({ ownerKey: 'usr_a', mimeType: 'video/webm', data: fakeVideo(48) });
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  assert.equal(original.attachToPost({ postId: 'post_restore', mediaIds: [added.item.id, second.item.id], ownerKey: 'usr_a', isOwner: false }), null);
+  const backup = original.exportSnapshot();
+  assert.equal(original.deleteByPostId('post_restore'), 2);
+  const restored = createMediaStore();
+  assert.equal(restored.importBackupMerge(backup, { activePostIds: ['post_restore'] }), 0, 'an active post alone does not revive deleted video');
+  assert.equal(restored.getMedia(added.item.id), undefined);
+  assert.equal(restored.importBackupMerge(backup, { activePostIds: ['post_restore'], selectedMediaIds: [added.item.id] }), 1);
+  assert.equal(restored.getMedia(added.item.id)?.dataBase64, added.item.dataBase64);
+  assert.equal(restored.getMedia(second.item.id), undefined, 'unselected rendition remains absent');
+  assert.equal(restored.importBackupMerge(backup, { activePostIds: [], selectedMediaIds: [second.item.id] }), 0, 'an explicitly selected rendition cannot revive media for a deleted post');
+  assert.equal(restored.importBackupMerge(backup, { activePostIds: ['post_restore'], selectedMediaIds: [second.item.id] }), 1);
+  assert.equal(restored.getMedia(second.item.id)?.dataBase64, second.item.dataBase64);
 });
 
 test('parseByteRange handles open, suffix, and unsatisfiable ranges', () => {

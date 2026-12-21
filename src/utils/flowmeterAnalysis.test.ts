@@ -60,6 +60,11 @@ test('analysis flags negative readings and spikes vs region average', () => {
   assert.ok(insights.some((s) => s.includes('قفزات شاذة')));
   assert.ok(insights.some((s) => s.includes('مناطق لم تُعبأ')));
   assert.ok(insights.some((s) => s.includes('لا توجد بيانات للشهر السابق')));
+  const english = buildFlowmeterInsights(a, 'en');
+  assert.ok(english.some((s) => s.includes('Top location: “منطقة أ”')));
+  assert.ok(english.some((s) => s.includes('Negative readings')));
+  assert.ok(english.some((s) => s.includes('Unusual spikes')));
+  assert.ok(english.every((s) => !s.includes('أعلى منطقة')));
 });
 
 test('previous month comparison: totals and per-region change', () => {

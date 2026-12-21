@@ -22,6 +22,7 @@ import {
   MessageSquare,
   ChevronDown,
   Grid,
+  Languages,
 } from 'lucide-react';
 import {
   CUSTOM_COLUMN_TYPE_LABELS,
@@ -63,6 +64,12 @@ import {
 } from './utils/reportLogic';
 import { exportReportsToExcelBlob } from './utils/excelExport';
 import { historicalReportFilename } from './utils/exportFilenames';
+import { getDashboardClockNow, synchronizeDashboardClock } from './utils/dashboardClock';
+import { createSingleFlightGate } from './utils/singleFlight';
+import {
+  filterReportsForExcel,
+  type ReportExcelFilters,
+} from './utils/reportExportFilters';
 import {
   parseExcelWorkbookBuffer,
   type ExcelImportRowReview,
@@ -151,6 +158,9 @@ import {
 } from './utils/androidBackgroundSync.ts';
 const OwnerDashboardView = lazy(() =>
   import('./components/OwnerDashboardView.tsx').then((m) => ({ default: m.OwnerDashboardView }))
+);
+const DashboardStaffView = lazy(() =>
+  import('./components/DashboardStaffView.tsx').then((m) => ({ default: m.DashboardStaffView }))
 );
 import { useLanguage } from './utils/i18n';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
@@ -267,6 +277,7 @@ import {
 import {
   fetchSyncApprovalStatus,
   loginWithCredentials,
+  recoverOperatorPassword,
   requestSyncAccess,
   type UserApprovalStatusResult,
 } from './utils/userApproval';
@@ -323,6 +334,7 @@ import {
   MAIN_WORKSPACE_TEMPLATE_ID,
   applyFormattingBundleToSchema,
   createSchemaFromTemplate,
+  mergeTemplateWorkspaceSchemaMaps,
   loadTemplateSchemasMap,
   mutateSchemaAddCustomColumn,
   mutateSchemaChangeCustomColumnType,
@@ -378,11 +390,13 @@ const WhatsAppImportModal = lazy(() =>
 );
 import {
   fetchChatThreads,
-  fetchPostsFeed,
+  fetchCommunityPostReadState,
+  fetchCommunityNotificationPostsPage,
   flushChatOfflineOutbox,
   flushCommentsOfflineOutbox,
   flushPostsOfflineOutbox,
   hydrateSocialOutboxesFromIdb,
+  markCommunityPostsSeen,
   syncRemoteProfanityRules,
 } from './utils/socialClient';
 import {
@@ -434,6 +448,7 @@ import {
   isDashboardPathRequested,
   loadPersistedDashboardSession,
   logoutDashboardServerSession,
+  resolveDashboardViewKind,
   subscribeDashboardSessionChanged,
   syncDashboardLocationBar,
 } from './utils/dashboardAuth';
@@ -521,6 +536,8 @@ export default function App() {
   });
   const [dashboardLoginModalOpen, setDashboardLoginModalOpen] = useState<boolean>(false);
   const [isDashboardOwnerVerified, setIsDashboardOwnerVerified] = useState<boolean>(false);
+  const [isDashboardStaffVerified, setIsDashboardStaffVerified] = useState<boolean>(false);
+  const [isDashboardSessionResolved, setIsDashboardSessionResolved] = useState<boolean>(false);
   const [dashboardSessionMeta, setDashboardSessionMeta] = useState<{
     email?: string | null;
     expiresAt?: string | null;
@@ -541,8 +558,10 @@ export default function App() {
     toggleLightDark,
     resetAppearance,
   } = useAppearance();
-  const { language, t, isRtl } = useLanguage();
+  const { language, t, isRtl, toggleLanguage } = useLanguage();
   const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
+  const [appearanceModalInitialTab, setAppearanceModalInitialTab] =
+    useState<'appearance' | 'tools'>('appearance');
   const [syncModalOpen, setSyncModalOpen] = useState<boolean>(false);
   const [sudokuModalOpen, setSudokuModalOpen] = useState<boolean>(false);
   const [programName, setProgramName] = useState<string>(() => getStoredProgramName(language));
@@ -567,10 +586,46 @@ export default function App() {
   const [communityToast, setCommunityToast] = useState<CommunityNotificationItem | null>(null);
   const seenPostIdsRef = useRef<Set<string>>(new Set());
   const seenThreadSigsRef = useRef<Map<string, string>>(new Map());
-  const communityBaselineLoadedRef = useRef<boolean>(false);
+  const communityReadStateLoadedRef = useRef<boolean>(false);
+  const communityPostsBaselineLoadedRef = useRef<boolean>(false);
+  const communityThreadsBaselineLoadedRef = useRef<boolean>(false);
+  const communityLastSeenPostAtRef = useRef<string | undefined>(undefined);
+  const communitySectionRef = useRef<'posts' | 'shorts' | 'chat' | 'notes' | 'games'>('posts');
+  const communityPollGateRef = useRef(createSingleFlightGate());
   const [ambientShift, setAmbientShift] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const appliedTemplateTabsRef = useRef(appliedTemplateTabs);
   appliedTemplateTabsRef.current = appliedTemplateTabs;
+  const persistCommunityPostsSeen = useCallback(async (
+    posts: Array<{ id?: string; createdAt?: string }>,
+    initialized = true,
+  ): Promise<boolean> => {
+    const postIds = posts.map((post) => post.id).filter((id): id is string => Boolean(id));
+    const latestPostTime = posts.reduce((latest, post) => {
+      const time = post.createdAt ? Date.parse(post.createdAt) : NaN;
+      return Number.isFinite(time) ? Math.max(latest, time) : latest;
+    }, 0);
+    try {
+      const result = await markCommunityPostsSeen({
+        postIds,
+        ...(latestPostTime > 0 ? { lastSeenPostAt: new Date(latestPostTime).toISOString() } : {}),
+        initialized,
+      });
+      if (!result.ok) return false;
+      seenPostIdsRef.current = new Set([
+        ...seenPostIdsRef.current,
+        ...result.seenPostIds,
+      ]);
+      communityReadStateLoadedRef.current = true;
+      if (result.lastSeenPostAt) communityLastSeenPostAtRef.current = result.lastSeenPostAt;
+      if (result.initialized) communityPostsBaselineLoadedRef.current = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+  const handleCommunityPostsSeen = useCallback((posts: Array<{ id: string; createdAt: string }>) => {
+    void persistCommunityPostsSeen(posts, true);
+  }, [persistCommunityPostsSeen]);
   const [templateSchemasMap, setTemplateSchemasMap] = useState<
     Record<string, TemplateWorkspaceSchema>
   >(() => loadTemplateSchemasMap());
@@ -618,6 +673,26 @@ export default function App() {
       }
       return next;
     });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let stopped = false;
+    const syncClockIfOnline = () => {
+      if (!stopped && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        void synchronizeDashboardClock();
+      }
+    };
+    syncClockIfOnline();
+    const interval = window.setInterval(syncClockIfOnline, 60_000);
+    window.addEventListener('online', syncClockIfOnline);
+    window.addEventListener('focus', syncClockIfOnline);
+    return () => {
+      stopped = true;
+      window.clearInterval(interval);
+      window.removeEventListener('online', syncClockIfOnline);
+      window.removeEventListener('focus', syncClockIfOnline);
+    };
   }, []);
 
   useEffect(() => {
@@ -699,13 +774,52 @@ export default function App() {
         if (!op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim()) return;
         const token = await ensureOperatorSessionToken().catch(() => null);
         if (!token) return;
-        const [postsRes, threadsRes] = await Promise.all([
-          fetchPostsFeed(),
+        const [threadsRes, readStateRes] = await Promise.all([
           fetchChatThreads(),
+          fetchCommunityPostReadState(),
         ]);
-        const postsList = postsRes.ok ? postsRes.posts : [];
+        if (readStateRes.ok) {
+          communityReadStateLoadedRef.current = true;
+          seenPostIdsRef.current = new Set([
+            ...seenPostIdsRef.current,
+            ...readStateRes.seenPostIds,
+          ]);
+          if (readStateRes.lastSeenPostAt) {
+            communityLastSeenPostAtRef.current = readStateRes.lastSeenPostAt;
+          }
+          if (readStateRes.initialized) communityPostsBaselineLoadedRef.current = true;
+        }
+        const postsList: Array<{
+          id: string;
+          authorKey: string;
+          authorName: string;
+          text: string;
+          createdAt: string;
+        }> = [];
+        let postsPollOk = false;
+        if (readStateRes.ok) {
+          let cursor: string | null = null;
+          let completed = false;
+          const since = readStateRes.initialized ? readStateRes.lastSeenPostAt : undefined;
+          // Current store retention is at most 300 posts; 20 pages of 30 is
+          // a hard safety cap. If pagination is incomplete, do not advance the
+          // baseline or announce from a partial snapshot.
+          for (let pageIndex = 0; pageIndex < 20; pageIndex += 1) {
+            const page = await fetchCommunityNotificationPostsPage({ since, cursor, limit: 30 });
+            if (!page.ok) break;
+            postsList.push(...page.posts);
+            if (!page.hasMore) {
+              completed = true;
+              break;
+            }
+            if (!page.nextCursor) break;
+            cursor = page.nextCursor;
+          }
+          postsPollOk = completed;
+        }
+        const canProcessPosts = postsPollOk && communityReadStateLoadedRef.current;
         const threadsList = threadsRes.ok ? threadsRes.threads : [];
-        if (postsRes.ok || threadsRes.ok) {
+        if (postsPollOk || threadsRes.ok) {
           communityPollFailures = 0;
           communityNextPollAt = 0;
         } else {
@@ -727,7 +841,10 @@ export default function App() {
         if (cleanPhone) ownKeys.add(`phone:${cleanPhone}`);
         if (threadsRes.callerKey) ownKeys.add(threadsRes.callerKey);
 
-        const isBaseline = !communityBaselineLoadedRef.current;
+        const isBaseline =
+          !communityPostsBaselineLoadedRef.current && !communityThreadsBaselineLoadedRef.current;
+        const isPostsBaseline = canProcessPosts && !communityPostsBaselineLoadedRef.current;
+        const isThreadsBaseline = threadsRes.ok && !communityThreadsBaselineLoadedRef.current;
         const { notifications, unreadPostsDelta } = detectNewCommunityItems({
           posts: postsList,
           threads: threadsList,
@@ -735,23 +852,32 @@ export default function App() {
           seenPostIds: seenPostIdsRef.current,
           seenThreadSignatures: seenThreadSigsRef.current,
           isBaseline,
+          isPostsBaseline,
+          isThreadsBaseline,
+          lastSeenPostAt: communityLastSeenPostAtRef.current,
           language,
         });
-        communityBaselineLoadedRef.current = true;
+        if (isPostsBaseline) {
+          await persistCommunityPostsSeen(postsList, true);
+        }
+        if (threadsRes.ok) communityThreadsBaselineLoadedRef.current = true;
 
         // Android local-notification permission (POST_NOTIFICATIONS,
         // Android 13+): asked at most once automatically, only after
         // onboarding. Community post/message notifications are on by
         // default and independent of the (default-off) report OS-push.
         if (
-          isBaseline &&
+          isBaseline && (canProcessPosts || threadsRes.ok) &&
           isAndroidLocalNotificationsAvailable() &&
           operatorProfileRef.current.hasCompletedOnboarding
         ) {
           void ensureAndroidNotificationPermission({ request: true });
         }
 
-        if (unreadPostsDelta > 0 && activeTab !== 'posts') {
+        if (
+          unreadPostsDelta > 0 &&
+          !(activeTab === 'posts' && communitySectionRef.current === 'posts')
+        ) {
           setUnreadPostsCount((prev) => prev + unreadPostsDelta);
         }
 
@@ -809,7 +935,7 @@ export default function App() {
 
     const initialTimer = window.setTimeout(() => {
       if (document.visibilityState !== 'hidden' && navigator.onLine !== false) {
-        void pollCommunityUpdates();
+        void communityPollGateRef.current.run(pollCommunityUpdates);
       }
     }, 2400);
     const interval = window.setInterval(() => {
@@ -817,13 +943,13 @@ export default function App() {
       // Skip ticks while every backend origin is in failure cooldown;
       // the first tick after cooldown expiry probes again.
       if (areAllBackendEndpointsCoolingDown()) return;
-      void pollCommunityUpdates();
+      void communityPollGateRef.current.run(pollCommunityUpdates);
     }, 25_000);
     const onFocusOrOnline = () => {
       if (document.visibilityState !== 'hidden' && navigator.onLine !== false) {
         communityPollFailures = 0;
         communityNextPollAt = 0;
-        void pollCommunityUpdates();
+        void communityPollGateRef.current.run(pollCommunityUpdates);
       }
     };
     window.addEventListener('focus', onFocusOrOnline);
@@ -835,7 +961,7 @@ export default function App() {
       window.removeEventListener('focus', onFocusOrOnline);
       window.removeEventListener('online', onFocusOrOnline);
     };
-  }, [isDashboardView, deviceBanNotice, language, activeTab]);
+  }, [isDashboardView, deviceBanNotice, language, activeTab, persistCommunityPostsSeen]);
 
   // Synchronize & verify Owner Dashboard authentication state across Web / Electron / Android
   useEffect(() => {
@@ -843,25 +969,29 @@ export default function App() {
     let cancelled = false;
 
     const revalidateSession = async () => {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       const res = await checkDashboardServerSession({ timeoutMs: 8_000 });
       if (cancelled) return;
       if (res.authenticated) {
         setIsDashboardOwnerVerified(Boolean(res.isOwner));
+        setIsDashboardStaffVerified(!res.isOwner);
         setDashboardSessionMeta({
           email: res.email || null,
           expiresAt: res.expiresAt || null,
         });
       } else if (!res.offlineOrUnreachable) {
         setIsDashboardOwnerVerified(false);
+        setIsDashboardStaffVerified(false);
         setDashboardSessionMeta({ email: null, expiresAt: null });
       }
+      setIsDashboardSessionResolved(true);
     };
 
     void revalidateSession();
 
     const unsub = subscribeDashboardSessionChanged((detail) => {
       setIsDashboardOwnerVerified(Boolean(detail.authenticated && detail.isOwner));
+      setIsDashboardStaffVerified(Boolean(detail.authenticated && !detail.isOwner));
+      setIsDashboardSessionResolved(true);
       setDashboardSessionMeta({
         email: detail.authenticated ? detail.email || null : null,
         expiresAt: detail.authenticated ? detail.expiresAt || null : null,
@@ -941,8 +1071,16 @@ export default function App() {
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.title = getFixedSystemBrandTitle(language);
+      const description = language === 'en'
+        ? 'Follow-Up System — manage daily reports and data, and export Excel and PDF reports.'
+        : 'نظام المتابعة — إدارة ومتابعة التقارير والبيانات اليومية وإصدار تقارير Excel وPDF.';
+      document.documentElement.lang = language;
+      document.documentElement.dir = isRtl ? 'rtl' : 'ltr';
+      document.querySelector('meta[name="description"]')?.setAttribute('content', description);
+      document.querySelector('meta[property="og:title"]')?.setAttribute('content', getFixedSystemBrandTitle(language));
+      document.querySelector('meta[property="og:description"]')?.setAttribute('content', description);
     }
-  }, [language]);
+  }, [language, isRtl]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1183,7 +1321,7 @@ export default function App() {
   const [backupReminderAlert, setBackupReminderAlert] = useState<{
     show: boolean;
     todayISO: string;
-    reason: string;
+    reason: 'failed' | 'missing';
   } | null>(null);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>(() => {
     try {
@@ -1596,7 +1734,7 @@ export default function App() {
           setBackupReminderAlert({
             show: true,
             todayISO,
-            reason: 'تعذر إتمام النسخ الاحتياطي التلقائي لليوم، يرجى إجراء النسخ يدوياً لحماية بياناتك.',
+            reason: 'failed',
           });
         }
       } else {
@@ -1606,14 +1744,14 @@ export default function App() {
             setBackupReminderAlert({
               show: true,
               todayISO,
-              reason: 'لم يتم العثور على نسخة احتياطية حديثة لليوم.',
+              reason: 'missing',
             });
           }
         } catch {
           setBackupReminderAlert({
             show: true,
             todayISO,
-            reason: 'لم يتم العثور على نسخة احتياطية حديثة لليوم.',
+            reason: 'missing',
           });
         }
       }
@@ -2283,10 +2421,9 @@ export default function App() {
           }
         }
         if (idbSchemas && typeof idbSchemas === 'object' && Object.keys(idbSchemas).length > 0) {
-          setTemplateSchemasMap((prev) => ({
-            ...filterTombstonedSchemas(idbSchemas),
-            ...prev,
-          }));
+          setTemplateSchemasMap((prev) => filterTombstonedSchemas(
+            mergeTemplateWorkspaceSchemaMaps(prev, filterTombstonedSchemas(idbSchemas))
+          ));
         }
         // ترتيب/عناوين/إخفاء الأعمدة: تعديل المستخدم في localStorage هو المرجع،
         // وIDB للاسترداد فقط عند غياب القيمة المحلية (حتى لا يرجع تعديل محذوف)
@@ -2390,10 +2527,8 @@ export default function App() {
     });
   }, [reports, storageHydrated, appLockEnabled, isAppLocked]);
 
-  // Auto-sync for every user (Youssef 2026-12-18 20:26): on startup the
-  // saved name + phone register on the server automatically, sync is
-  // approved automatically, and the user appears in the dashboard. Entry
-  // is never blocked; only an owner suspension/ban stops sync.
+  // Only inspect existing sync status on startup. A new device opts in with
+  // its password and waits for owner approval before a session is requested.
   useEffect(() => {
     if (syncCheckedRef.current || !storageHydrated || isAppLocked) return;
     const op = operatorProfileRef.current;
@@ -2402,18 +2537,14 @@ export default function App() {
     let cancelled = false;
     void hydrateSecureTokenStorage([OPERATOR_SESSION_STORAGE_KEY, DEVICE_SECRET_STORAGE_KEY])
       .catch(() => undefined)
-      .then(() =>
-        requestSyncAccess({ operatorName: op.name.trim(), operatorPhone: op.phone.trim() })
-      )
-      .catch(() => undefined)
       .then(() => fetchSyncApprovalStatus())
       .then((res) => {
         if (cancelled) return;
         if (res.status === 'pending') {
           setSyncNotice(
             language === 'en'
-              ? 'Activating automatic sync for your account. You can keep using the app normally.'
-              : 'جاري تفعيل المزامنة التلقائية لحسابك. تقدر تستخدم البرنامج بشكل طبيعي.'
+              ? 'Your sync request is waiting for owner approval. The app remains available locally.'
+              : 'طلب المزامنة بانتظار موافقة المالك. تقدر تستخدم البرنامج محلياً.'
           );
         } else if (res.status === 'suspended') {
           setSyncNotice(
@@ -3294,6 +3425,7 @@ export default function App() {
       const name = (opName || profile.name || operatorProfileRef.current.name || '').trim();
       const phone = (opPhone || profile.phone || operatorProfileRef.current.phone || '').trim();
       if (!name || !phone || isAppLocked) return;
+      if (!hasCachedOperatorToken()) return;
 
       accountDeltaSyncInFlightRef.current = true;
       try {
@@ -3433,9 +3565,14 @@ export default function App() {
         const current =
           prevMap[targetId] ||
           createSchemaFromTemplate(targetId, matchedTab?.template, excelStyleConfig);
+        const updated = updater(current);
         return {
           ...prevMap,
-          [targetId]: updater(current),
+          [targetId]: {
+            ...updated,
+            revision: (current.revision || 0) + 1,
+            updatedAt: getDashboardClockNow().toISOString(),
+          },
         };
       });
     },
@@ -3603,7 +3740,7 @@ export default function App() {
     }> = [
       {
         id: 'workspace_main',
-        name: language === 'en' ? 'Main Reports Board (لوحة البلاغات)' : 'لوحة البلاغات الرئيسية',
+        name: language === 'en' ? 'Main Reports Board' : 'لوحة البلاغات الرئيسية',
         reports: reports,
         programName,
         columnTitles,
@@ -3698,7 +3835,11 @@ export default function App() {
       setAppliedTemplateTabs(tabs);
       setTemplateSchemasMap((prevMap) => ({
         ...prevMap,
-        [targetTabId]: createSchemaFromTemplate(targetTabId, tpl, excelStyleConfig),
+          [targetTabId]: {
+            ...createSchemaFromTemplate(targetTabId, tpl, excelStyleConfig),
+            revision: 1,
+            updatedAt: tpl.updatedAt || getDashboardClockNow().toISOString(),
+          },
       }));
       setExcelSpecTargetId(targetTabId);
       setActiveTab(targetTabId);
@@ -3805,6 +3946,7 @@ export default function App() {
     }
 
     const initialQueue = overrideQueue || syncQueueRef.current;
+    const inFlightIds = new Set(initialQueue.map((item) => item.id));
     if (!initialQueue || initialQueue.length === 0) {
       setIsSyncFlushing(false);
       return true;
@@ -3837,9 +3979,15 @@ export default function App() {
         username: opName || undefined,
         userPhone: opPhone || undefined,
         onQueueUpdated: (workingQueue) => {
-          syncQueueRef.current = workingQueue;
-          setSyncQueue(workingQueue);
-          saveSyncQueue(workingQueue);
+          const addedWhileFlushing = syncQueueRef.current.filter(
+            (item) => !inFlightIds.has(item.id)
+          );
+          const reconciled = Array.from(
+            new Map([...workingQueue, ...addedWhileFlushing].map((item) => [item.id, item])).values()
+          );
+          syncQueueRef.current = reconciled;
+          setSyncQueue(reconciled);
+          void saveSyncQueue(reconciled);
         },
         onIssue: (msg) => {
           if (!msg) {
@@ -4138,12 +4286,15 @@ export default function App() {
         void triggerAndroidAwareResumeSync(reason, false);
         if (typeof navigator === 'undefined' || navigator.onLine !== false) {
           void checkDashboardServerSession({ timeoutMs: 8_000, emitOnVerify: true }).then((res) => {
-            if (res.authenticated) {
+            if (res.authenticated && res.isOwner === true) {
               setIsDashboardOwnerVerified(true);
               setDashboardSessionMeta({
                 email: res.email || null,
                 expiresAt: res.expiresAt || null,
               });
+            } else if (!res.offlineOrUnreachable) {
+              setIsDashboardOwnerVerified(false);
+              setDashboardSessionMeta({ email: null, expiresAt: null });
             }
           });
         }
@@ -4274,7 +4425,7 @@ export default function App() {
           assignmentIssue: resolvedDraft.assignmentIssue.trim(),
           assignmentDelayMinutes: delayMins,
           monthYear,
-          updatedAt: new Date().toISOString(),
+          updatedAt: getDashboardClockNow().toISOString(),
         } as ReportRecord,
         { operatorName: opName, operatorPhone: opPhone },
         { isUpdate: true }
@@ -4316,7 +4467,7 @@ export default function App() {
       setDismissedAlertIds([]);
       void triggerOsPushForReports([updatedRec]);
     } else {
-      const nowIso = new Date().toISOString();
+      const nowIso = getDashboardClockNow().toISOString();
       const newRecord = bindRecordToAccount(
         {
           id: `rep-${Date.now()}`,
@@ -4735,7 +4886,8 @@ export default function App() {
     });
   };
 
-  const handleExportExcel = async () => {
+  const handleExportExcel = async (filters?: ReportExcelFilters) => {
+    const exportRecords = filters ? filterReportsForExcel(reports, filters) : reports;
     const baseName = (settings.excelFilename || 'متابعة البلاغات.xlsx').replace(
       /\.xlsx$/i,
       ''
@@ -4752,15 +4904,17 @@ export default function App() {
         : 'الكل';
     const defaultFilename =
       exportMode === 'selected_month'
-        ? `${baseName}_${suffix}.xlsx`
-        : historicalReportFilename(reports);
+        ? `${baseName}_${suffix}${filters ? '_مصفّى' : ''}.xlsx`
+        : historicalReportFilename(exportRecords);
 
     setPendingSaveFileRequest({
-      title: 'حفظ ملف تصدير البلاغات (.xlsx)',
+      title: filters
+        ? language === 'en' ? 'Save filtered reports export (.xlsx)' : 'حفظ ملف تصدير البلاغات المصفّى (.xlsx)'
+        : language === 'en' ? 'Save reports export (.xlsx)' : 'حفظ ملف تصدير البلاغات (.xlsx)',
       defaultFilename,
       extension: 'xlsx',
       onConfirm: async (finalFilename) => {
-        const blob = await exportReportsToExcelBlob(reports, customColumns, {
+        const blob = await exportReportsToExcelBlob(exportRecords, customColumns, {
           mode: exportMode,
           selectedMonth,
           exportFormat: 'detailed',
@@ -4785,8 +4939,8 @@ export default function App() {
         trackExportActivity({
           format: 'excel',
           filename: finalFilename,
-          details: `بتصدير ملف إكسيل للبلاغات (${finalFilename}) - إجمالي السجلات: ${reports.length}`,
-          recordsCount: reports.length,
+          details: `بتصدير ملف إكسيل للبلاغات (${finalFilename}) - إجمالي السجلات: ${exportRecords.length}`,
+          recordsCount: exportRecords.length,
         });
       },
     });
@@ -4800,7 +4954,7 @@ export default function App() {
     const defaultFilename = `متابعة البلاغات اليومية - شهر ${selectedMonth}.xlsx`;
 
     setPendingSaveFileRequest({
-      title: 'حفظ ملف التقرير المختصر (.xlsx)',
+      title: language === 'en' ? 'Save summary report (.xlsx)' : 'حفظ ملف التقرير المختصر (.xlsx)',
       defaultFilename,
       extension: 'xlsx',
       onConfirm: async (finalFilename) => {
@@ -4856,7 +5010,9 @@ export default function App() {
       triggerBlobDownload(blob, finalFilename);
       setImportFeedback({
         type: 'success',
-        message: `تم تصدير البلاغ (${rec.workOrder}) إلى ملف Excel (${finalFilename}) بنجاح.`,
+        message: language === 'en'
+          ? `Report (${rec.workOrder}) was exported to Excel (${finalFilename}).`
+          : `تم تصدير البلاغ (${rec.workOrder}) إلى ملف Excel (${finalFilename}) بنجاح.`,
       });
       trackExportActivity({
         format: 'excel',
@@ -4867,7 +5023,9 @@ export default function App() {
     } catch {
       setImportFeedback({
         type: 'error',
-        message: `تعذر تصدير البلاغ (${rec.workOrder}) إلى ملف Excel.`,
+        message: language === 'en'
+          ? `Could not export report (${rec.workOrder}) to Excel.`
+          : `تعذر تصدير البلاغ (${rec.workOrder}) إلى ملف Excel.`,
       });
     }
   };
@@ -4899,12 +5057,16 @@ export default function App() {
       });
       setDriveBackupToast({
         type: 'success',
-        message: `تم تصدير ${targetRecords.length} بلاغ محدد إلى ملف Excel بنجاح.`,
+        message: language === 'en'
+          ? `Exported ${targetRecords.length} selected report(s) to Excel.`
+          : `تم تصدير ${targetRecords.length} بلاغ محدد إلى ملف Excel بنجاح.`,
       });
     } catch {
       setDriveBackupToast({
         type: 'error',
-        message: 'تعذر تصدير البلاغات المحددة إلى ملف Excel.',
+        message: language === 'en'
+          ? 'Could not export the selected reports to Excel.'
+          : 'تعذر تصدير البلاغات المحددة إلى ملف Excel.',
       });
     }
   };
@@ -5150,7 +5312,7 @@ export default function App() {
           bindRecordToAccount(
             {
               ...rec,
-              updatedAt: rec.updatedAt || rec.createdAt || new Date().toISOString(),
+              updatedAt: rec.updatedAt || rec.createdAt || getDashboardClockNow().toISOString(),
             },
             { operatorName: opName, operatorPhone: opPhone }
           )
@@ -5338,7 +5500,7 @@ export default function App() {
               id: rec.id,
               operatorName: rec.operatorName || undefined,
               operatorPhone: rec.operatorPhone || undefined,
-              updatedAt: new Date().toISOString(),
+              updatedAt: getDashboardClockNow().toISOString(),
             },
             { operatorName: opName, operatorPhone: opPhone },
             { isUpdate: true }
@@ -5354,7 +5516,7 @@ export default function App() {
         bindRecordToAccount(
           normalizeReportRecord({
             ...sanitized,
-            updatedAt: sanitized.updatedAt || sanitized.createdAt || new Date().toISOString(),
+            updatedAt: sanitized.updatedAt || sanitized.createdAt || getDashboardClockNow().toISOString(),
           }),
           { operatorName: opName, operatorPhone: opPhone }
         )
@@ -5473,6 +5635,20 @@ export default function App() {
   };
 
   if (isDashboardView) {
+    if (!isDashboardSessionResolved) return <LazyViewFallback label="dashboard" />;
+    if (resolveDashboardViewKind({
+      isOwnerVerified: isDashboardOwnerVerified,
+      isStaffVerified: isDashboardStaffVerified,
+    }) === 'staff') {
+      return (
+        <Suspense fallback={<LazyViewFallback label="dashboard" />}>
+          <DashboardStaffView onBackToApp={() => {
+            syncDashboardLocationBar(false);
+            setIsDashboardView(false);
+          }} />
+        </Suspense>
+      );
+    }
     return (
       <Suspense fallback={<LazyViewFallback label="dashboard" />}>
         <OwnerDashboardView
@@ -5645,7 +5821,7 @@ export default function App() {
                   }`}
                 />
               )}
-              <span>v{CURRENT_APP_VERSION}</span>
+              <span dir="ltr">v{CURRENT_APP_VERSION}</span>
               {(updateCheckResult?.hasUpdate || bgUpdateState.requiresRestart) && (
                 <span className="text-[10px] font-bold">↑</span>
               )}
@@ -5735,7 +5911,7 @@ export default function App() {
                   ) : (
                     <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   )}
-                  <span className="max-w-[210px] truncate">{tplTab.name}</span>
+                  <span className="max-w-[210px] truncate" dir="auto">{tplTab.name}</span>
                   {isTplActive && (
                     <motion.span
                       layoutId="active-nav-tab-indicator"
@@ -5813,7 +5989,7 @@ export default function App() {
                   {communitySection === 'posts'
                     ? t('tabPosts')
                     : communitySection === 'shorts'
-                      ? 'Shorts'
+                      ? language === 'en' ? 'Shorts' : 'المقاطع القصيرة'
                       : communitySection === 'chat'
                         ? t('tabChat')
                         : communitySection === 'notes'
@@ -5954,15 +6130,30 @@ export default function App() {
             >
               <User className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="hidden md:inline text-xs font-semibold whitespace-nowrap">
-                {operatorProfile.name.trim() || t('tabProfile')}
+                <span dir="auto">{operatorProfile.name.trim() || t('tabProfile')}</span>
               </span>
             </motion.button>
 
             <AppearanceTriggerButton
               appearance={appearance}
-              onClick={() => setAppearanceModalOpen(true)}
+              onClick={() => {
+                setAppearanceModalInitialTab('appearance');
+                setAppearanceModalOpen(true);
+              }}
               testId="header-appearance-btn"
             />
+
+            <button
+              type="button"
+              data-testid="header-language-toggle"
+              onClick={toggleLanguage}
+              title={t('langSwitchTitle')}
+              aria-label={t('langSwitchTitle')}
+              className="inline-flex items-center gap-1.5 h-10 px-2.5 rounded-xl glass-subtle text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-95 transition-colors cursor-pointer shrink-0"
+            >
+              <Languages className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{t('langSwitchBtn')}</span>
+            </button>
 
             <button
               type="button"
@@ -6052,10 +6243,10 @@ export default function App() {
                               }}
                               className="w-full text-start rounded-lg bg-white/85 dark:bg-slate-900/75 border border-slate-200/70 dark:border-slate-700/60 px-2.5 py-1.5 text-xs hover:border-sky-400 cursor-pointer"
                             >
-                              <p className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                              <p className="font-bold text-slate-800 dark:text-slate-100 truncate" dir="auto">
                                 {item.title}
                               </p>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate" dir="auto">
                                 {item.body}
                               </p>
                             </button>
@@ -6086,17 +6277,17 @@ export default function App() {
             <div className="flex items-start gap-2.5 text-xs sm:text-sm font-semibold">
               <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
               <div>
-                <p>{deviceBanNotice.message}</p>
+                <p dir="auto">{deviceBanNotice.message}</p>
                 {deviceBanNotice.reason && (
                   <p className="text-xs font-normal text-rose-700 dark:text-rose-300 mt-0.5">
-                    السبب المسجل: {deviceBanNotice.reason}
+                    {language === 'en' ? 'Recorded reason:' : 'السبب المسجل:'} <span dir="auto">{deviceBanNotice.reason}</span>
                   </p>
                 )}
               </div>
             </div>
             <button
               type="button"
-              aria-label="إغلاق تنبيه الحظر"
+              aria-label={language === 'en' ? 'Close ban notice' : 'إغلاق تنبيه الحظر'}
               onClick={() => setDeviceBanNotice(null)}
               className="p-1.5 rounded-lg hover:bg-rose-200/60 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 shrink-0"
             >
@@ -6132,13 +6323,17 @@ export default function App() {
                       </div>
                       <div>
                         <h4 className="text-xs sm:text-sm font-bold flex items-center gap-1.5">
-                          <span>تنبيه النسخ الاحتياطي اليومي لبيانات البلاغات</span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-900 font-mono">
+                          <span>{language === 'en' ? 'Daily reports backup reminder' : 'تذكير النسخة الاحتياطية اليومية للبلاغات'}</span>
+                          <span dir="ltr" className="text-[10px] px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-900 font-mono">
                             {backupReminderAlert.todayISO}
                           </span>
                         </h4>
                         <p className="text-xs text-amber-800 dark:text-amber-300/90 mt-0.5">
-                          {backupReminderAlert.reason} يُرجى إنشاء نسخة احتياطية لحفظ كافة التعديلات أو تفعيل النسخ التلقائي لحماية عملك.
+                          {language === 'en'
+                            ? 'Create a backup to keep your changes safe, or enable automatic backups.'
+                            : `${backupReminderAlert.reason === 'failed'
+                              ? 'تعذر إتمام النسخ الاحتياطي التلقائي لليوم، يرجى إجراء النسخ يدوياً لحماية بياناتك.'
+                              : 'لم يتم العثور على نسخة احتياطية حديثة لليوم.'} أنشئ نسخة احتياطية لحفظ التعديلات، أو فعّل النسخ التلقائي لحماية عملك.`}
                         </p>
                       </div>
                     </div>
@@ -6152,7 +6347,7 @@ export default function App() {
                         className="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white px-3 py-1.5 text-xs font-bold shadow-xs transition-colors disabled:opacity-50"
                       >
                         <Save className="w-3.5 h-3.5" />
-                        <span>{backupBusy ? 'جاري النسخ...' : 'نسخ احتياطي الآن'}</span>
+                        <span>{backupBusy ? (language === 'en' ? 'Backing up…' : 'جارٍ إنشاء النسخة…') : (language === 'en' ? 'Back up now' : 'إنشاء نسخة الآن')}</span>
                       </button>
 
                       <button
@@ -6162,14 +6357,14 @@ export default function App() {
                         disabled={backupBusy}
                         className="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-400 dark:border-amber-600 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 px-3 py-1.5 text-xs font-bold transition-colors disabled:opacity-50"
                       >
-                        <span>تفعيل النسخ التلقائي</span>
+                        <span>{language === 'en' ? 'Enable automatic backup' : 'تفعيل النسخ التلقائي'}</span>
                       </button>
 
                       <button
                         type="button"
                         data-testid="dismiss-daily-backup-btn"
                         onClick={handleDismissDailyBackupReminder}
-                        title="تذكيري لاحقاً"
+                        title={language === 'en' ? 'Remind me later' : 'تذكيري لاحقًا'}
                         className="p-1.5 rounded-lg hover:bg-amber-200/60 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-400 shrink-0"
                       >
                         <X className="w-4 h-4" />
@@ -6194,9 +6389,9 @@ export default function App() {
                     <div className="flex items-center gap-2">
                       <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
                       <span>
-                        يتوفر تحديث جديد للبرنامج (
+                        {language === 'en' ? 'A new app update is available (' : 'يتوفر تحديث جديد للتطبيق ('}
                         <span className="font-mono-num">v{updateCheckResult.latestVersion}</span>
-                        ): {updateCheckResult.releaseTitle}
+                        ): <span dir="auto">{updateCheckResult.releaseTitle}</span>
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -6209,7 +6404,9 @@ export default function App() {
                         }}
                         className="rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 transition-colors disabled:opacity-60"
                       >
-                        {inAppUpdating ? 'جاري التحديث...' : 'تحديث الآن داخل البرنامج'}
+                        {inAppUpdating
+                          ? (language === 'en' ? 'Updating…' : 'جارٍ التحديث…')
+                          : (language === 'en' ? 'Update now' : 'التحديث الآن')}
                       </button>
                       <button
                         type="button"
@@ -6217,7 +6414,7 @@ export default function App() {
                         onClick={() => setUpdateModalOpen(true)}
                         className="rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/70 dark:hover:bg-slate-800 transition-colors"
                       >
-                        التفاصيل
+                        {language === 'en' ? 'Details' : 'التفاصيل'}
                       </button>
                     </div>
                   </motion.div>
@@ -6238,10 +6435,12 @@ export default function App() {
                         : 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 text-red-800 dark:text-red-200'
                     }`}
                   >
-                    <span>{importFeedback.message}</span>
+                    <span dir="auto">{language === 'en'
+                      ? (importFeedback.type === 'success' ? 'Import completed successfully.' : 'Could not complete the import.')
+                      : importFeedback.message}</span>
                     <button
                       type="button"
-                      aria-label="إغلاق إشعار الاستيراد"
+                      aria-label={language === 'en' ? 'Close import notice' : 'إغلاق إشعار الاستيراد'}
                       onClick={() => setImportFeedback(null)}
                       className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
                     >
@@ -6261,17 +6460,19 @@ export default function App() {
                     data-testid="opened-report-direct-banner"
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs font-semibold text-amber-950 dark:text-amber-200"
                   >
-                    <span>
-                      تم فتح البلاغ مباشرة من التنبيه: أمر عمل{' '}
+                    <span dir="auto">
+                      {language === 'en' ? 'Opened report from alert: work order ' : 'فُتح البلاغ مباشرة من التنبيه: أمر العمل '}
                       <strong dir="ltr" className="font-mono-num">
                         {openedReportNotice.workOrder}
                       </strong>{' '}
-                      ({openedReportNotice.location}) — مدة التسجيل للإسناد:{' '}
+                      (<span dir="auto">{openedReportNotice.location}</span>) — {language === 'en' ? 'assignment delay: ' : 'مدة الإسناد: '}
                       <strong className="font-mono-num">
-                        {openedReportNotice.delayMinutes} دقيقة
+                        {openedReportNotice.delayMinutes} {language === 'en' ? 'min' : 'دقيقة'}
                       </strong>{' '}
                       {openedReportNotice.delayMinutes > openedReportNotice.threshold
-                        ? `(متجاوز سقف ${openedReportNotice.threshold} د)`
+                        ? (language === 'en'
+                            ? `(over ${openedReportNotice.threshold} min limit)`
+                            : `(تجاوز الحد ${openedReportNotice.threshold} دقيقة)`)
                         : ''}
                     </span>
                     <div className="flex items-center gap-2">
@@ -6285,11 +6486,11 @@ export default function App() {
                         }}
                         className="rounded-md border border-amber-400 dark:border-amber-600 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50"
                       >
-                        عرض الصف في الجدول
+                        {language === 'en' ? 'Show row in table' : 'عرض الصف في الجدول'}
                       </button>
                       <button
                         type="button"
-                        aria-label="إغلاق شريط البلاغ المفتوح"
+                        aria-label={language === 'en' ? 'Close opened report notice' : 'إغلاق تنبيه البلاغ المفتوح'}
                         onClick={() => setOpenedReportNotice(null)}
                         className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
                       >
@@ -6335,6 +6536,7 @@ export default function App() {
 
               <ReportsTable
                 reports={filteredReports}
+                allReportsForExport={reports}
                 alertSettings={settings}
                 months={availableMonths}
                 selectedMonth={selectedMonth}
@@ -6767,10 +6969,12 @@ export default function App() {
                         : communitySection
                   }
                   onSectionChange={(next) => {
+                    communitySectionRef.current = next;
                     setCommunitySection(next);
                     setActiveTab('posts');
                     if (next === 'posts') setUnreadPostsCount(0);
                   }}
+                  onPostsSeen={handleCommunityPostsSeen}
                   unreadChatCount={unreadChatCount}
                   onUnreadChatChange={setUnreadChatCount}
                   onOpenSudoku={() => setSudokuModalOpen(true)}
@@ -6878,13 +7082,6 @@ export default function App() {
         operatorProfile={operatorProfile}
         onOpenUserRegistration={() => setUserRegModalOpen(true)}
         onOpenSplashScreen={() => setSplashWelcomeGuideOpen(true)}
-        updateCheckResult={updateCheckResult}
-        updateChecking={updateChecking}
-        onCheckUpdatesNow={() => runVersionUpdateCheck(true, true)}
-        onInstallUpdateNow={handleInstallInAppUpdate}
-        inAppUpdating={inAppUpdating}
-        inAppUpdateProgress={inAppUpdateProgress}
-        inAppUpdateError={inAppUpdateError}
         isAppLockEnabled={appLockEnabled}
         onOpenAppLockSettings={() => setAppLockModalOpen(true)}
         desktopBgSettings={desktopBgSettings}
@@ -6930,6 +7127,11 @@ export default function App() {
           });
         }}
         onClose={() => setSettingsOpen(false)}
+        onBack={() => {
+          setSettingsOpen(false);
+          setAppearanceModalInitialTab('tools');
+          setAppearanceModalOpen(true);
+        }}
         onSave={(next) => {
           setSettings(next);
           setOsPushPermission(getBrowserNotificationPermission());
@@ -7185,6 +7387,7 @@ export default function App() {
             setSearchQuery(target.workOrder);
             setActiveTab('workspace');
             setActivityLogOpen(false);
+            setAppearanceModalOpen(false);
           }
         }}
       />
@@ -7227,6 +7430,7 @@ export default function App() {
         isOpen={appearanceModalOpen}
         appearance={appearance}
         isDarkMode={isDarkMode}
+        initialTab={appearanceModalInitialTab}
         autoLowSpecEvaluation={autoLowSpecEvaluation}
         onSelectPreset={(presetId) => {
           selectPreset(presetId);
@@ -7243,7 +7447,6 @@ export default function App() {
         onResetThemeToSystem={handleResetThemeToSystem}
         onClose={() => setAppearanceModalOpen(false)}
         onNotify={(message) => setDriveBackupToast({ type: 'success', message })}
-        onOpenProgramCustomizer={() => setProgramCustomizerOpen(true)}
         onOpenExcelStyle={() => setExcelStyleModalOpen(true)}
         onOpenExcelSubsection={(sub) => {
           setExcelHubSubsection(sub);
@@ -7260,6 +7463,7 @@ export default function App() {
         onOpenActivityLog={() => setActivityLogOpen(true)}
         onOpenDashboardLogin={() => {
           if (isDashboardOwnerVerified) {
+            setAppearanceModalOpen(false);
             syncDashboardLocationBar(true);
             setIsDashboardView(true);
           } else {
@@ -7311,7 +7515,7 @@ export default function App() {
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <Trash2 className="w-5 h-5 text-red-600" />
-                حذف بلاغات حسب المقاول
+                {language === 'en' ? 'Delete reports by contractor' : 'حذف البلاغات حسب المقاول'}
               </h3>
               <button
                 type="button"
@@ -7322,22 +7526,25 @@ export default function App() {
               </button>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              اختر اسم المقاول لحذف جميع البلاغات المسجلة له نهائياً من البرنامج وتحديث المزامنة السحابية.
+              {language === 'en'
+                ? 'Choose a contractor to permanently delete all of their reports from this app and sync the change to the cloud.'
+                : 'اختر المقاول لحذف جميع بلاغاته نهائيًا من التطبيق ومزامنة التغيير مع السحابة.'}
             </p>
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  المقاول المراد حذف بلاغاته
+                  {language === 'en' ? 'Contractor whose reports will be deleted' : 'المقاول المطلوب حذف بلاغاته'}
                 </label>
                 <select
                   value={selectedContractorToDelete}
                   onChange={(e) => setSelectedContractorToDelete(e.target.value)}
+                  dir="auto"
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
                 >
-                  <option value="">-- اختر المقاول --</option>
+                  <option value="">{language === 'en' ? '-- Select a contractor --' : '-- اختر المقاول --'}</option>
                   {Array.from(new Set(reports.map((r) => r.contractor).filter(Boolean))).map((c) => (
                     <option key={c} value={c}>
-                      {c} ({reports.filter((r) => r.contractor === c).length} بلاغ)
+                      {c} ({reports.filter((r) => r.contractor === c).length} {language === 'en' ? 'reports' : 'بلاغ'})
                     </option>
                   ))}
                 </select>
@@ -7345,10 +7552,13 @@ export default function App() {
 
               {selectedContractorToDelete && (
                 <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 p-3 text-xs text-red-800 dark:text-red-200 space-y-2">
-                  <p className="font-bold">تحذير مهم:</p>
+                  <p className="font-bold">{language === 'en' ? 'Important warning:' : 'تحذير مهم:'}</p>
                   <p>
-                    سيتم حذف جميع بلاغات المقاول &laquo;{selectedContractorToDelete}&raquo; البالغ عددها{' '}
-                    {reports.filter((r) => r.contractor === selectedContractorToDelete).length} بلاغ. لا يمكن التراجع عن هذا الإجراء بعد تنفيذه.
+                    {language === 'en' ? 'Permanently delete all reports for contractor ' : 'سيتم حذف جميع بلاغات المقاول «'}
+                    <span dir="auto">{selectedContractorToDelete}</span>
+                    {language === 'en' ? ' (' : '» وعددها '}
+                    {reports.filter((r) => r.contractor === selectedContractorToDelete).length}
+                    {language === 'en' ? ')? This action cannot be undone.' : ' بلاغًا. لا يمكن التراجع عن هذا الإجراء بعد تنفيذه.'}
                   </p>
                 </div>
               )}
@@ -7359,7 +7569,7 @@ export default function App() {
                 onClick={() => setDeleteContractorModalOpen(false)}
                 className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
-                إلغاء
+                {language === 'en' ? 'Cancel' : 'إلغاء'}
               </button>
               <button
                 type="button"
@@ -7367,7 +7577,7 @@ export default function App() {
                 onClick={handleDeleteByContractor}
                 className="rounded-xl bg-red-600 hover:bg-red-700 text-white px-4 py-2 text-xs font-bold disabled:opacity-50 transition-colors shadow-sm"
               >
-                تأكيد الحذف النهائي
+                {language === 'en' ? 'Confirm permanent deletion' : 'تأكيد الحذف النهائي'}
               </button>
             </div>
           </motion.div>
@@ -7386,11 +7596,6 @@ export default function App() {
           setOperatorProfile(nextProfile);
           operatorProfileRef.current = nextProfile;
           saveOperatorProfile(nextProfile);
-          void ensureOperatorSessionToken({
-            forceRefresh: true,
-            operatorPhone: nextProfile.phone,
-            operatorName: nextProfile.name,
-          });
           const cleanName = nextProfile.name.trim();
           const cleanPhone = nextProfile.phone.trim();
           if (cleanName) {
@@ -7403,49 +7608,60 @@ export default function App() {
               summary: `تسجيل دخول / تحديث بيانات المستخدم (${cleanName})`,
             });
             logActivity(loginEntry, { skipRemoteTelemetry: true });
-            enqueueAndSyncAction({
-              actionType: 'LOGIN',
-              summary: loginEntry.summary,
-              description: `قام المستخدم (${cleanName}) بتسجيل الدخول وتوثيق هويته في النظام`,
-              activityLog: loginEntry,
-              overrideUsername: cleanName,
-              overridePhone: cleanPhone,
-            });
-            void triggerLoginBackup(cleanName, cleanPhone);
-            void runBackgroundAccountDeltaSync(cleanName, cleanPhone);
+            if (hasCachedOperatorToken()) {
+              enqueueAndSyncAction({
+                actionType: 'LOGIN',
+                summary: loginEntry.summary,
+                description: `قام المستخدم (${cleanName}) بتسجيل الدخول وتوثيق هويته في النظام`,
+                activityLog: loginEntry,
+                overrideUsername: cleanName,
+                overridePhone: cleanPhone,
+              });
+              void triggerLoginBackup(cleanName, cleanPhone);
+              void runBackgroundAccountDeltaSync(cleanName, cleanPhone);
+            }
           }
         }}
         onClose={() => setUserRegModalOpen(false)}
         onSaved={async (nextProfile, credentials) => {
-          // Auto-sync for every user: name + phone register and sync
-          // automatically (password optional). Failure never blocks entry.
+          // Local profile setup may remain offline. When sync is selected,
+          // the first device is approved automatically; another device must
+          // authenticate with the account password before it is bound.
           if (!credentials) {
-            void requestSyncAccess({
-              operatorName: nextProfile.name,
-              operatorPhone: nextProfile.phone,
-            })
-              .then(() => ensureOperatorSessionToken({ forceRefresh: true }))
-              .catch(() => undefined);
             return { ok: true };
           }
           syncCheckedRef.current = true;
           try {
-            const login = await loginWithCredentials({
-              operatorName: nextProfile.name,
-              operatorPhone: nextProfile.phone,
-              password: credentials.password,
-            });
-            if (login.ok) {
+            if (credentials.mode === 'recover') {
+              const recovered = await recoverOperatorPassword({
+                operatorName: nextProfile.name,
+                operatorPhone: nextProfile.phone,
+                recoveryCode: credentials.recoveryCode || '',
+                newPassword: credentials.password,
+              });
+              if (!recovered.ok) {
+                return { ok: false, error: recovered.error || (language === 'en' ? 'Account recovery failed.' : 'تعذرت استعادة الحساب.') };
+              }
+              const recoveredLogin = await loginWithCredentials({
+                operatorName: nextProfile.name,
+                operatorPhone: nextProfile.phone,
+                password: credentials.password,
+              });
+              if (!recoveredLogin.ok) {
+                return {
+                  ok: false,
+                  error: language === 'en'
+                    ? 'Password was recovered. Sign in again with the new password.'
+                    : 'تمت استعادة كلمة المرور. سجّل الدخول مجدداً بكلمة المرور الجديدة.',
+                };
+              }
               setSyncNotice(
                 language === 'en'
-                  ? 'Synchronization is active on this device.'
-                  : 'المزامنة مفعّلة على هذا الجهاز.'
+                  ? 'Account recovered and synchronization is active on this device.'
+                  : 'تمت استعادة الحساب وتفعيل المزامنة على هذا الجهاز.'
               );
               setCommunityRefreshKey((k) => k + 1);
-              return { ok: true };
-            }
-            if (login.code === 'password_change_required') {
-              setPasswordGateMode('change');
+              void runBackgroundAccountDeltaSync(nextProfile.name, nextProfile.phone);
               return { ok: true };
             }
             const submitted = await requestSyncAccess({
@@ -7453,11 +7669,6 @@ export default function App() {
               operatorPhone: nextProfile.phone,
               password: credentials.password,
             });
-            if (submitted.status === 'approved') {
-              const res = await fetchSyncApprovalStatus();
-              decidePasswordGate(res);
-              return { ok: true };
-            }
             if (submitted.status === 'pending') {
               setSyncNotice(
                 language === 'en'
@@ -7474,13 +7685,36 @@ export default function App() {
               );
               return { ok: true };
             }
-            setSyncNotice(
-              submitted.error ||
-                (language === 'en'
-                  ? 'Could not send the sync request. You can retry from your profile; the app works normally without sync.'
-                  : 'تعذر إرسال طلب المزامنة. تقدر تعيد المحاولة من بياناتك، والبرنامج يعمل عادياً بدون مزامنة.')
-            );
-            return { ok: true };
+            const existingAccountNeedsPasswordLogin = submitted.code === 'credential_login_required';
+            if (submitted.status !== 'approved' && !existingAccountNeedsPasswordLogin) {
+              setSyncNotice(
+                submitted.error ||
+                  (language === 'en'
+                    ? 'Could not send the sync request. You can retry from your profile; the app works normally without sync.'
+                    : 'تعذر إرسال طلب المزامنة. تقدر تعيد المحاولة من بياناتك، والبرنامج يعمل عادياً بدون مزامنة.')
+              );
+              return { ok: true };
+            }
+            const login = await loginWithCredentials({
+              operatorName: nextProfile.name,
+              operatorPhone: nextProfile.phone,
+              password: credentials.password,
+            });
+            if (login.ok) {
+              setSyncNotice(
+                language === 'en'
+                  ? 'Synchronization is active on this device.'
+                  : 'المزامنة مفعّلة على هذا الجهاز.'
+              );
+              setCommunityRefreshKey((k) => k + 1);
+              void runBackgroundAccountDeltaSync(nextProfile.name, nextProfile.phone);
+              return { ok: true };
+            }
+            if (login.code === 'password_change_required') {
+              setPasswordGateMode('change');
+              return { ok: true };
+            }
+            return { ok: false, error: login.error || (language === 'en' ? 'Could not activate synchronization.' : 'تعذر تفعيل المزامنة.') };
           } catch {
             setSyncNotice(
               language === 'en'
@@ -7715,6 +7949,7 @@ export default function App() {
           }
 
           // Isolate custom / domain-preset template into its own side tab & schema without mutating لوحة البلاغات globals
+          const generatedAtIso = getDashboardClockNow().toISOString();
           const generatedTpl: PublicSharedTemplate = {
             id: `custom_preset_${cleanName.slice(0, 24)}`,
             name: cleanName,
@@ -7733,8 +7968,8 @@ export default function App() {
             excelStyle: excelStyleConfig,
             analyticsLayout: { panels: analyticsPanels },
             createdByName: operatorProfile.name || (language === 'en' ? 'Local' : 'محلي'),
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: generatedAtIso,
+            updatedAt: generatedAtIso,
             isActive: true,
             trialsCount: 1,
           };
@@ -7747,7 +7982,11 @@ export default function App() {
           setAppliedTemplateTabs(tabs);
           setTemplateSchemasMap((prevMap) => ({
             ...prevMap,
-            [targetTabId]: createSchemaFromTemplate(targetTabId, generatedTpl, excelStyleConfig),
+            [targetTabId]: {
+              ...createSchemaFromTemplate(targetTabId, generatedTpl, excelStyleConfig),
+              revision: 1,
+              updatedAt: generatedTpl.updatedAt || generatedAtIso,
+            },
           }));
           setExcelSpecTargetId(targetTabId);
           setActiveTab(targetTabId);
@@ -7908,10 +8147,16 @@ export default function App() {
             ) : (
               <CloudUpload className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
             )}
-            <span className="leading-relaxed">{driveBackupToast.message}</span>
+            <span className="leading-relaxed" dir="auto">{language === 'en'
+              ? (driveBackupToast.type === 'success'
+                ? 'Operation completed successfully.'
+                : driveBackupToast.type === 'error'
+                  ? 'Could not complete the operation.'
+                  : 'Operation notice.')
+              : driveBackupToast.message}</span>
             <button
               type="button"
-              aria-label="إغلاق إشعار النسخة الاحتياطية"
+              aria-label={language === 'en' ? 'Close backup notice' : 'إغلاق إشعار النسخة الاحتياطية'}
               onClick={() => setDriveBackupToast(null)}
               className="p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 shrink-0"
             >
@@ -7945,16 +8190,16 @@ export default function App() {
               }}
               className="flex-1 text-start min-w-0 cursor-pointer"
             >
-              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+              <p className="text-xs font-bold text-slate-900 dark:text-white truncate" dir="auto">
                 {communityToast.title}
               </p>
-              <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate" dir="auto">
                 {communityToast.body}
               </p>
             </button>
             <button
               type="button"
-              aria-label="Dismiss community alert"
+              aria-label={language === 'en' ? 'Dismiss community alert' : 'إغلاق تنبيه المجتمع'}
               onClick={() => setCommunityToast(null)}
               className="p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 text-slate-400 shrink-0"
             >
@@ -8036,17 +8281,19 @@ export default function App() {
 
       <DashboardLoginModal
         isOpen={dashboardLoginModalOpen}
-        isAlreadyAuthenticated={isDashboardOwnerVerified}
+        isAlreadyAuthenticated={isDashboardOwnerVerified || isDashboardStaffVerified}
         authenticatedEmail={dashboardSessionMeta.email}
         sessionExpiresAt={dashboardSessionMeta.expiresAt}
         onClose={() => setDashboardLoginModalOpen(false)}
         onOpenDashboard={() => {
+          setAppearanceModalOpen(false);
           syncDashboardLocationBar(true);
           setIsDashboardView(true);
         }}
         onLogout={async () => {
           await logoutDashboardServerSession();
           setIsDashboardOwnerVerified(false);
+          setIsDashboardStaffVerified(false);
           setDashboardSessionMeta({ email: null, expiresAt: null });
         }}
       />

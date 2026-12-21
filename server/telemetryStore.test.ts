@@ -16,6 +16,29 @@ import {
   resolveDashboardActionLabel,
 } from '../src/utils/dashboardExcelExport.ts';
 
+test('local archive snapshot exposes stable internal sequence without leaking it publicly', () => {
+  const store = createTelemetryStore();
+  const record = (eventId: string) => store.recordEvent({
+    eventId,
+    deviceId: 'archive-device',
+    operatorName: 'Archive test',
+    operatorPhone: '',
+    actionSummary: eventId,
+    actionType: 'UPDATE_REPORT',
+    version: 'test',
+  });
+  record('archive-one');
+  const snapshot = store.listAllForArchive();
+  assert.equal(snapshot.length, 1);
+  assert.equal(snapshot[0]?.localSeq, 1);
+  assert.equal('localSeq' in store.listAll()[0]!, false);
+
+  record('archive-two');
+  assert.equal(snapshot.length, 1, 'captured archive page source remains unchanged after a later event');
+  assert.equal(store.getLocalEventsAfterCursor(snapshot[0]!.localSeq!, 10).events[0]?.eventId, 'archive-two');
+  assert.deepEqual(store.listAllForArchive().map((event) => event.localSeq).sort(), [1, 2]);
+});
+
 test('telemetryStore records rich report details & field changes, strips secrets/IP, and persists edits & deletes across reloads', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-telemetry-'));
   const storePath = path.join(tmpDir, 'telemetry.json');
@@ -338,7 +361,7 @@ test('createOwnerSessionStore supports TTL expiration and rotateSession invalida
   }
 });
 
-test('createBannedUsersStore persists bans across reloads and matches by userKey, deviceId, and normalized phone', () => {
+test('createBannedUsersStore persists every bound device and the unban tombstone without keeping the ban active', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-bans-'));
   const banPath = path.join(tmpDir, 'banned-users.json');
 
@@ -347,6 +370,7 @@ test('createBannedUsersStore persists bans across reloads and matches by userKey
     const entry = store1.banUser({
       userKey: 'dev_banned_9',
       deviceId: 'dev_banned_9',
+      deviceIds: ['dev_banned_9', 'dev_banned_secondary'],
       operatorName: 'مشغل محظور',
       operatorPhone: '+966 55 444 3322',
       uid: 'uid_999',
@@ -360,6 +384,7 @@ test('createBannedUsersStore persists bans across reloads and matches by userKey
     const store2 = createBannedUsersStore({ persistFilePath: banPath });
     assert.ok(store2.isBanned({ userKey: 'dev_banned_9' }));
     assert.ok(store2.isBanned({ deviceId: 'dev_banned_9' }));
+    assert.ok(store2.isBanned({ deviceId: 'dev_banned_secondary', operatorPhone: '0559999999' }));
     assert.ok(store2.isBanned({ operatorPhone: '966554443322' }));
     assert.ok(store2.isBanned({ uid: 'uid_999' }));
     assert.equal(store2.isBanned({ deviceId: 'dev_clean_1', operatorPhone: '0500000000' }), null);
@@ -367,9 +392,12 @@ test('createBannedUsersStore persists bans across reloads and matches by userKey
     const removed = store2.unbanUser('dev_banned_9');
     assert.ok(removed);
     assert.equal(store2.listBans().length, 0);
+    assert.equal(store2.isBanned({ deviceId: 'dev_banned_secondary' }), null);
+    assert.ok(store2.listUnbans()[0]?.deviceIds.includes('dev_banned_secondary'));
 
     const store3 = createBannedUsersStore({ persistFilePath: banPath });
     assert.equal(store3.isBanned({ deviceId: 'dev_banned_9' }), null);
+    assert.ok(store3.listUnbans()[0]?.deviceIds.includes('dev_banned_secondary'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -657,6 +685,64 @@ test('createUserWorkspacesStore persists and restores customTemplates, templateS
   }
 });
 
+test('account workspace restore keeps the stable public account key and revives only records from the selected backup', () => {
+  const store = createUserWorkspacesStore();
+  const ownerKey = 'account_public_id_fixed';
+  const identity = {
+    operatorName: 'مستخدم الحساب',
+    operatorPhone: '+966 55 333 4444',
+  };
+  store.upsertWorkspace({
+    ownerKey,
+    deviceId: 'device_first',
+    ...identity,
+    version: '2.0.36',
+    reports: [{ id: 'report-from-backup', workOrder: 'WO-RESTORE-1', createdAt: '2026-12-20T10:00:00.000Z' }],
+  });
+  const backup = store.exportRaw();
+  assert.equal(backup[0]?.userKey, ownerKey, 'workspace data is stored under the account public ID');
+
+  store.deleteWorkspaceReport({ userKey: ownerKey, reportId: 'report-from-backup', mode: 'dashboard_and_user' });
+  // Routine stale sync still cannot undo the deletion.
+  store.upsertWorkspace({
+    ownerKey,
+    deviceId: 'device_after_password_reset',
+    ...identity,
+    version: '2.0.36',
+    reports: [{ id: 'report-from-backup', workOrder: 'WO-RESTORE-1', createdAt: '2026-12-20T10:00:00.000Z' }],
+  });
+  assert.equal(store.restoreByIdentity({ ownerKey, ...identity }).reports.length, 0);
+
+  const imported = store.importBackupMerge(backup);
+  assert.equal(imported.workspaces, 1);
+  assert.equal(imported.restoredReports, 0, 'ordinary restore must not clear the report tombstone');
+  assert.equal(store.restoreByIdentity({ ownerKey, ...identity }).reports.length, 0);
+  store.importBackupMerge(backup, {
+    restoreSelection: [{ userKey: ownerKey, id: 'report-from-backup' }],
+  });
+  assert.equal(store.getWorkspace(ownerKey)?.ownerDeletedReportIds?.includes('report-from-backup'), false);
+  const restored = store.restoreByIdentity({ ownerKey, ...identity });
+  assert.equal(restored.matched, true);
+  assert.equal(restored.reports[0]?.id, 'report-from-backup');
+  assert.equal(store.getWorkspace(ownerKey)?.userKey, ownerKey);
+
+  const migratedStore = createUserWorkspacesStore();
+  migratedStore.importBackupMerge([{
+    userKey: 'device_legacy_backup',
+    deviceId: 'device_legacy_backup',
+    ...identity,
+    version: '2.0.20',
+    lastSyncedAt: '2026-12-19T10:00:00.000Z',
+    reports: [{ id: 'legacy-account-report', workOrder: 'WO-LEGACY-1' }],
+    customColumns: [],
+    activityLogs: [],
+  }], {
+    accountKeyByLegacyKey: new Map([['device_legacy_backup', ownerKey]]),
+  });
+  assert.equal(migratedStore.getWorkspace(ownerKey)?.reports[0]?.id, 'legacy-account-report');
+  assert.equal(migratedStore.getWorkspace('device_legacy_backup'), null);
+});
+
 
 
 
@@ -690,4 +776,122 @@ test('telemetry events + user workspaces survive via durable adapter (Neon)', as
   const ws2 = createUserWorkspacesStore({ durableAdapter: adapter });
   await ws2.initDurable();
   assert.equal(ws2.getWorkspace('user_durable')?.reports.length, 1);
+});
+
+test('stale workspace snapshots cannot roll template schemas or custom templates back', () => {
+  const store = createUserWorkspacesStore();
+  const base = {
+    ownerKey: 'user_versioned',
+    operatorName: 'أحمد',
+    operatorPhone: '0551111111',
+    version: '2.0.95',
+    reports: [],
+  };
+  store.upsertWorkspace({
+    ...base,
+    deviceId: 'dev_new',
+    templateSchemas: {
+      tpl_1: {
+        templateId: 'tpl_1',
+        revision: 2,
+        updatedAt: '2026-12-20T12:00:00.000Z',
+        columnTitles: { workOrder: 'أمر العمل المعدل' },
+      },
+    },
+    customTemplates: [
+      { id: 'tpl_1', name: 'قالب أحدث', revision: 2, updatedAt: '2026-12-20T12:00:00.000Z' },
+    ],
+  });
+
+  store.upsertWorkspace({
+    ...base,
+    deviceId: 'dev_backup',
+    templateSchemas: {
+      tpl_1: {
+        templateId: 'tpl_1',
+        revision: 99,
+        updatedAt: '2026-12-20T11:00:00.000Z',
+        columnTitles: { workOrder: 'نسخة احتياطية قديمة' },
+      },
+    },
+    customTemplates: [
+      { id: 'tpl_1', name: 'نسخة احتياطية', revision: 99, updatedAt: '2026-12-20T11:00:00.000Z' },
+    ],
+  });
+  let workspace = store.getWorkspace('user_versioned');
+  assert.equal((workspace?.templateSchemas as Record<string, { columnTitles: Record<string, string> }>).tpl_1.columnTitles.workOrder, 'أمر العمل المعدل');
+  assert.equal((workspace?.customTemplates?.[0] as { name: string }).name, 'قالب أحدث');
+
+  store.upsertWorkspace({
+    ...base,
+    deviceId: 'dev_new',
+    templateSchemas: {
+      tpl_1: {
+        templateId: 'tpl_1',
+        revision: 3,
+        updatedAt: '2026-12-20T13:00:00.000Z',
+        columnTitles: { workOrder: 'أمر العمل الأحدث' },
+      },
+    },
+  });
+  workspace = store.getWorkspace('user_versioned');
+  assert.equal((workspace?.templateSchemas as Record<string, { columnTitles: Record<string, string> }>).tpl_1.columnTitles.workOrder, 'أمر العمل الأحدث');
+});
+
+test('telemetry and workspace flush reject when durable persistence fails', async () => {
+  const failingAdapter = {
+    loadCollection: async () => null,
+    save: async () => { throw new Error('database unavailable'); },
+  };
+  const telemetry = createTelemetryStore({ durableAdapter: failingAdapter });
+  telemetry.recordEvent({
+    eventId: 'evt_persist_fail',
+    deviceId: 'dev1',
+    operatorName: 'أحمد',
+    operatorPhone: '0551111111',
+    actionSummary: 'إضافة بلاغ',
+    actionType: 'create',
+    version: '2.0.95',
+  });
+  await assert.rejects(telemetry.flushPersistence(), /database unavailable/);
+
+  const workspaces = createUserWorkspacesStore({ durableAdapter: failingAdapter });
+  workspaces.upsertWorkspace({
+    ownerKey: 'user_persist_fail',
+    deviceId: 'dev1',
+    operatorName: 'أحمد',
+    operatorPhone: '0551111111',
+    version: '2.0.95',
+    reports: [],
+  });
+  await assert.rejects(workspaces.flushPersistence(), /database unavailable/);
+});
+
+
+test('ordinary telemetry restore preserves tombstones; exact owner selection revives only that event', () => {
+  const store = createTelemetryStore();
+  const activeBackup = {
+    events: [{
+      id: 'evt_backup_restore',
+      deviceId: 'dev_backup',
+      operatorName: 'مستخدم النسخة',
+      operatorPhone: '0551111111',
+      actionSummary: 'حدث محفوظ',
+      actionType: 'update',
+      version: '2.0.95',
+      timestamp: '2026-12-20T12:00:00.000Z',
+    }],
+    deletedIds: [],
+  };
+  assert.equal(store.importBackupMerge(activeBackup), 1);
+  assert.equal(store.deleteEvent('evt_backup_restore').deleted, true);
+  assert.equal(store.listAll().length, 0);
+  assert.equal(store.importBackupMerge(activeBackup), 1);
+  assert.equal(store.listAll().length, 0, 'ordinary restore does not remove a current tombstone');
+  assert.deepEqual(store.exportBackupSnapshot().deletedIds, ['evt_backup_restore']);
+  store.importBackupMerge(activeBackup, ['evt_backup_restore']);
+  assert.equal(store.listAll()[0]?.id, 'evt_backup_restore');
+  store.importBackupMerge({ ...activeBackup, deletedIds: ['evt_backup_restore'] });
+  assert.equal(store.listAll().length, 0);
+  assert.deepEqual(store.exportBackupSnapshot().deletedIds, ['evt_backup_restore']);
 });

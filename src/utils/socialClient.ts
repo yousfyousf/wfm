@@ -31,6 +31,15 @@ import {
   writeStorageJsonResilient,
 } from './outboxQueue';
 import { shouldKeepQueued } from './adaptiveSync';
+import { isAuthoritativeEmptyFirstPage } from './feedMerge';
+
+export interface CommunityPostReadState {
+  ok: boolean;
+  seenPostIds: string[];
+  lastSeenPostAt?: string;
+  initialized: boolean;
+  error?: string;
+}
 
 export interface SocialUserProfile {
   userKey: string;
@@ -85,6 +94,7 @@ export interface SocialPostItem {
   likedBy?: string[];
   createdAt: string;
   updatedAt?: string;
+  editedAt?: string;
 }
 
 /** Signed media URLs arrive root-relative; pin them to the backend origin. */
@@ -110,6 +120,7 @@ export interface PostsPage {
   nextCursor: string | null;
   hasMore: boolean;
   total: number;
+  isAuthoritativeEmpty?: boolean;
   error?: string;
 }
 
@@ -121,6 +132,10 @@ export interface ChatThreadSummary {
   lastMessageText: string;
   lastMessageAt: string;
   unreadCount: number;
+  kind?: 'direct' | 'group';
+  groupId?: string;
+  participantKeys?: string[];
+  participantCount?: number;
 }
 
 export interface InternalChatMessage {
@@ -134,6 +149,9 @@ export interface InternalChatMessage {
   createdAt: string;
   status: 'delivered' | 'read' | 'pending';
   readAt?: string;
+  groupId?: string;
+  readBy?: Record<string, string>;
+  hiddenForEveryoneAt?: string;
 }
 
 export const PROFILE_LOCAL_CACHE_KEY = 'balaghat_social_profile_cache_v1';
@@ -425,6 +443,80 @@ export async function fetchPostsFeed(): Promise<{
   };
 }
 
+export interface CommunityNotificationPost {
+  id: string;
+  authorKey: string;
+  authorName: string;
+  title?: string;
+  text: string;
+  createdAt: string;
+  isPinned?: boolean;
+}
+
+export async function fetchCommunityNotificationPostsPage(params?: {
+  since?: string;
+  cursor?: string | null;
+  limit?: number;
+}): Promise<Omit<PostsPage, 'posts'> & { posts: CommunityNotificationPost[] }> {
+  const qs = new URLSearchParams(buildActorQuery());
+  qs.set('limit', String(params?.limit ?? 30));
+  if (params?.since) qs.set('since', params.since);
+  if (params?.cursor) qs.set('cursor', params.cursor);
+  const outcome = await getJsonFromBackendEndpoints<{
+    ok: boolean;
+    posts?: CommunityNotificationPost[];
+    nextCursor?: string | null;
+    hasMore?: boolean;
+    total?: number;
+  }>(`/api/community/posts/notification-feed?${qs.toString()}`, {
+    headers: buildActorHeaders(),
+  });
+  return {
+    ok: outcome.ok,
+    posts: outcome.data?.posts || [],
+    nextCursor: outcome.data?.nextCursor ?? null,
+    hasMore: Boolean(outcome.data?.hasMore),
+    total: outcome.data?.total ?? (outcome.data?.posts || []).length,
+    error: outcome.error,
+  };
+}
+
+export async function fetchCommunityPostReadState(): Promise<CommunityPostReadState> {
+  const outcome = await getJsonFromBackendEndpoints<{
+    ok: boolean;
+    seenPostIds?: string[];
+    lastSeenPostAt?: string;
+    initialized?: boolean;
+  }>('/api/community/posts/read-state', { headers: buildActorHeaders() });
+  return {
+    ok: outcome.ok,
+    seenPostIds: outcome.data?.seenPostIds || [],
+    ...(outcome.data?.lastSeenPostAt ? { lastSeenPostAt: outcome.data.lastSeenPostAt } : {}),
+    initialized: outcome.data?.initialized === true,
+    error: outcome.error,
+  };
+}
+
+export async function markCommunityPostsSeen(params: {
+  postIds: string[];
+  lastSeenPostAt?: string;
+  initialized?: boolean;
+}): Promise<CommunityPostReadState> {
+  const outcome = await postJsonToBackendEndpoints<{
+    ok: boolean;
+    seenPostIds?: string[];
+    lastSeenPostAt?: string;
+    initialized?: boolean;
+  }>('/api/community/posts/read-state', params, { headers: buildActorHeaders() });
+  return {
+    ok: outcome.ok,
+    seenPostIds: outcome.data?.seenPostIds || [],
+    ...(outcome.data?.lastSeenPostAt ? { lastSeenPostAt: outcome.data.lastSeenPostAt } : {}),
+    initialized: outcome.data?.initialized === true,
+    error: outcome.error,
+  };
+}
+
 export async function fetchPostsPage(params?: {
   limit?: number;
   cursor?: string | null;
@@ -446,7 +538,39 @@ export async function fetchPostsPage(params?: {
     nextCursor: outcome.data?.nextCursor ?? null,
     hasMore: Boolean(outcome.data?.hasMore),
     total: outcome.data?.total ?? (outcome.data?.posts || []).length,
+    isAuthoritativeEmpty:
+      outcome.ok && isAuthoritativeEmptyFirstPage(outcome.data, params?.cursor),
     error: outcome.error,
+  };
+}
+
+export interface CommunityPostTranslation {
+  title: string;
+  text: string;
+}
+
+export interface CommunityPostTranslationResult {
+  ok: boolean;
+  translation?: CommunityPostTranslation;
+  errorCode?: string;
+  error?: string;
+}
+
+/** Translate a visible, server-stored post only after the user requests it. */
+export async function translateCommunityPost(
+  postId: string,
+  targetLanguage: 'ar' | 'en'
+): Promise<CommunityPostTranslationResult> {
+  const outcome = await postJsonToBackendEndpoints<CommunityPostTranslationResult>(
+    `/api/community/posts/${encodeURIComponent(postId)}/translate`,
+    { targetLanguage },
+    { headers: buildActorHeaders(), timeoutMs: 35_000 }
+  );
+  return {
+    ok: outcome.ok && outcome.data?.ok === true,
+    ...(outcome.data?.translation ? { translation: outcome.data.translation } : {}),
+    ...(outcome.data?.errorCode ? { errorCode: outcome.data.errorCode } : {}),
+    ...(outcome.error ? { error: outcome.error } : {}),
   };
 }
 
@@ -927,6 +1051,7 @@ export interface QueuedOfflineChatMessage {
   recipientName: string;
   text: string;
   createdAt: string;
+  groupId?: string;
 }
 
 let chatOutboxMemory: QueuedOfflineChatMessage[] = [];
@@ -1037,7 +1162,9 @@ export async function fetchChatMessages(
   error?: string;
 }> {
   const qs = new URLSearchParams(buildActorQuery());
-  qs.set('peerKey', peerKey);
+  const isGroup = peerKey.startsWith('group:');
+  const groupId = isGroup ? peerKey.slice('group:'.length) : '';
+  if (!isGroup) qs.set('peerKey', peerKey);
   if (page) {
     qs.set('limit', String(page.limit ?? 40));
     if (page.beforeId) qs.set('beforeId', page.beforeId);
@@ -1049,7 +1176,7 @@ export async function fetchChatMessages(
     hasMore?: boolean;
     nextBeforeId?: string | null;
     total?: number;
-  }>(`/api/chat/messages?${qs.toString()}`, {
+  }>(isGroup ? `/api/groups/${encodeURIComponent(groupId)}/messages?${qs.toString()}` : `/api/chat/messages?${qs.toString()}`, {
     headers: buildActorHeaders(),
   });
   return {
@@ -1064,8 +1191,9 @@ export async function fetchChatMessages(
 }
 
 export async function sendChatMessage(params: {
-  recipientKey: string;
-  recipientName: string;
+  recipientKey?: string;
+  recipientName?: string;
+  groupId?: string;
   text: string;
   clientTempId?: string;
 }): Promise<{
@@ -1083,10 +1211,11 @@ export async function sendChatMessage(params: {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     enqueueOfflineChatMessage({
       clientTempId,
-      recipientKey: params.recipientKey,
-      recipientName: params.recipientName,
+      recipientKey: params.recipientKey || '',
+      recipientName: params.recipientName || '',
       text: params.text,
       createdAt: new Date().toISOString(),
+      ...(params.groupId ? { groupId: params.groupId } : {}),
     });
     return {
       ok: false,
@@ -1097,17 +1226,17 @@ export async function sendChatMessage(params: {
 
   await syncRemoteProfanityRules();
 
+  const endpoint = params.groupId ? `/api/groups/${encodeURIComponent(params.groupId)}/messages` : '/api/chat/messages';
   const outcome = await postJsonToBackendEndpoints<{
     ok: boolean;
     message?: InternalChatMessage;
   }>(
-    '/api/chat/messages',
+    endpoint,
     {
       deviceId,
       operatorName: profile.name || 'مستخدم_عام',
       operatorPhone: profile.phone || '',
-      recipientKey: params.recipientKey,
-      recipientName: params.recipientName,
+      ...(params.groupId ? { groupId: params.groupId } : { recipientKey: params.recipientKey, recipientName: params.recipientName }),
       text: params.text,
       clientTempId,
     },
@@ -1120,10 +1249,11 @@ export async function sendChatMessage(params: {
     );
     enqueueOfflineChatMessage({
       clientTempId,
-      recipientKey: params.recipientKey,
-      recipientName: params.recipientName,
+      recipientKey: params.recipientKey || '',
+      recipientName: params.recipientName || '',
       text: params.text,
       createdAt: new Date().toISOString(),
+      ...(params.groupId ? { groupId: params.groupId } : {}),
     });
     return {
       ok: false,
@@ -1169,6 +1299,7 @@ export async function flushChatOfflineOutbox(): Promise<number> {
       const res = await sendChatMessage({
         recipientKey: item.recipientKey,
         recipientName: item.recipientName,
+        ...(item.groupId ? { groupId: item.groupId } : {}),
         text: item.text,
         clientTempId: item.clientTempId,
       });
@@ -1189,17 +1320,56 @@ export async function flushChatOfflineOutbox(): Promise<number> {
 export async function markChatThreadRead(peerKey: string): Promise<boolean> {
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId();
+  const isGroup = peerKey.startsWith('group:');
+  const target = isGroup ? peerKey.slice('group:'.length) : peerKey;
   const outcome = await postJsonToBackendEndpoints(
-    '/api/chat/read',
+    isGroup ? `/api/groups/${encodeURIComponent(target)}/read` : '/api/chat/read',
     {
       deviceId,
       operatorName: profile.name || 'مستخدم_عام',
       operatorPhone: profile.phone || '',
-      peerKey,
+      ...(isGroup ? { groupId: target } : { peerKey: target }),
     },
     { headers: buildActorHeaders() }
   );
   return outcome.ok;
+}
+
+export async function createChatGroup(params: {
+  title: string;
+  memberKeys: string[];
+}): Promise<{ ok: boolean; group?: { id: string; title: string }; error?: string }> {
+  const profile = loadOperatorProfile();
+  const outcome = await postJsonToBackendEndpoints<{ ok?: boolean; group?: { id: string; title: string }; error?: string }>(
+    '/api/groups',
+    {
+      title: params.title,
+      memberKeys: params.memberKeys,
+      deviceId: getOrCreateDeviceId(),
+      operatorName: profile.name || 'مستخدم_عام',
+      operatorPhone: profile.phone || '',
+    },
+    { headers: buildActorHeaders() }
+  );
+  return { ok: outcome.ok && Boolean(outcome.data?.group), group: outcome.data?.group, error: outcome.error || outcome.data?.error };
+}
+
+export async function hideChatMessage(
+  messageId: string,
+  scope: 'me' | 'everyone'
+): Promise<{ ok: boolean; error?: string }> {
+  const profile = loadOperatorProfile();
+  const outcome = await postJsonToBackendEndpoints<{ ok?: boolean; error?: string }>(
+    `/api/chat/messages/${encodeURIComponent(messageId)}/hide`,
+    {
+      scope,
+      deviceId: getOrCreateDeviceId(),
+      operatorName: profile.name || 'مستخدم_عام',
+      operatorPhone: profile.phone || '',
+    },
+    { headers: buildActorHeaders() }
+  );
+  return { ok: outcome.ok && Boolean(outcome.data?.ok), error: outcome.error || outcome.data?.error };
 }
 
 // ---------------- WhatsApp import (official webhook inbox) ----------------

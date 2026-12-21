@@ -6,7 +6,7 @@ const view = readFileSync(new URL('./MeterSearchView.tsx', import.meta.url), 'ut
 
 test('later matching is a permanent button, not only a post-upload prompt', () => {
   assert.match(view, /data-testid="meter-match-now"/);
-  assert.match(view, /اعمل مطابقة دلوقتي/);
+  assert.match(view, /طابق الآن/);
   // Button works on every registered-but-unmatched entry, any time.
   assert.match(view, /unmatchedRegistry/);
   assert.match(view, /matchableNow/);

@@ -2,6 +2,10 @@ import type { CustomColumn, ReportRecord } from './reportLogic';
 
 export type ActivityActionType = 'create' | 'update' | 'delete' | 'import';
 
+export function getActivityLogDirection(language: 'ar' | 'en'): 'rtl' | 'ltr' {
+  return language === 'ar' ? 'rtl' : 'ltr';
+}
+
 export interface FieldChange {
   field: string;
   label: string;
@@ -66,6 +70,45 @@ const FIELD_LABELS: Record<string, string> = {
   beforeImageName: 'صورة قبل',
   afterImageName: 'صورة بعد',
 };
+
+const FIELD_LABELS_EN: Record<string, string> = {
+  contractor: 'Contractor',
+  reportType: 'Report type',
+  location: 'Location',
+  workOrder: 'Work order / operation',
+  operationDate: 'Operation date',
+  operationStartTime: 'Operation start time',
+  whatsappReceivedTime: 'WhatsApp received time',
+  assignmentDate: 'Assignment date',
+  assignmentTime: 'Assignment time',
+  reportIssue: 'Report issue',
+  assignmentIssue: 'Assignment issue',
+  assignmentDelayMinutes: 'Assignment delay (minutes)',
+  beforeImageName: 'Before image',
+  afterImageName: 'After image',
+  beforeImage: 'Before image',
+  afterImage: 'After image',
+};
+
+/** Translate only labels whose field key is application-owned; custom labels stay untouched. */
+export function localizeActivityFieldLabel(field: string, originalLabel: string, isEn: boolean): string {
+  if (!isEn) return originalLabel;
+  return FIELD_LABELS_EN[field] || originalLabel;
+}
+
+/** Translate generated titles only when they still match the app's known template. */
+export function localizeActivityTitle(entry: Pick<ActivityLogEntry, 'action' | 'title' | 'workOrder'>, isEn: boolean): string {
+  if (!isEn) return entry.title;
+  const workOrder = entry.workOrder?.trim() || '—';
+  const generated: Record<ActivityActionType, { ar: string; en: string }> = {
+    create: { ar: `إضافة بلاغ جديد (${workOrder})`, en: `Add new report (${workOrder})` },
+    update: { ar: `تعديل البلاغ (${workOrder})`, en: `Update report (${workOrder})` },
+    delete: { ar: `حذف البلاغ (${workOrder})`, en: `Delete report (${workOrder})` },
+    import: { ar: `استيراد بلاغات (${workOrder === '—' ? 'ملف Excel' : workOrder})`, en: `Import reports (${workOrder === '—' ? 'Excel file' : workOrder})` },
+  };
+  const labels = generated[entry.action];
+  return entry.title === labels.ar || entry.title === labels.en ? labels.en : entry.title;
+}
 
 export function compareReportChanges(
   oldRec: ReportRecord,
@@ -238,45 +281,49 @@ export function saveActivityLogs(
   }
 }
 
-export function formatLogsForTextExport(logs: ActivityLogEntry[]): string {
+export function formatLogsForTextExport(logs: ActivityLogEntry[], language: 'ar' | 'en' = 'ar'): string {
+  const isEn = language === 'en';
+  const L = (en: string, ar: string) => (isEn ? en : ar);
+  const now = formatCurrentActivityDateTime();
   const lines: string[] = [
     '================================================================',
-    '                     سجل النشاطات وتتبع التعديلات                ',
-    `تاريخ التصدير: ${formatCurrentActivityDateTime().displayDate} ${formatCurrentActivityDateTime().displayTime}`,
-    `إجمالي العمليات المسجلة: ${logs.length}`,
+    L('                     Activity Log & Change Tracking                ', '                     سجل النشاطات وتتبع التعديلات                '),
+    `${L('Export date:', 'تاريخ التصدير:')} ${now.displayDate} ${now.displayTime}`,
+    `${L('Total recorded actions:', 'إجمالي العمليات المسجلة:')} ${logs.length}`,
     '================================================================\n',
   ];
 
   logs.forEach((log, index) => {
     const actionLabel =
       log.action === 'create'
-        ? 'إضافة'
+        ? L('Add', 'إضافة')
         : log.action === 'update'
-        ? 'تعديل'
+        ? L('Update', 'تعديل')
         : log.action === 'delete'
-        ? 'حذف'
-        : 'استيراد';
+        ? L('Delete', 'حذف')
+        : L('Import', 'استيراد');
     lines.push(
-      `[#${index + 1}] [${actionLabel}] ${log.displayDate} ${log.displayTime} | أمر العمل: ${log.workOrder}`
+      `[#${index + 1}] [${actionLabel}] ${log.displayDate} ${log.displayTime} | ${L('Work Order:', 'أمر العمل:')} ${log.workOrder}`
     );
-    lines.push(`العنوان: ${log.title}`);
-    lines.push(`التفاصيل: ${log.summary}`);
+    lines.push(`${L('Title:', 'العنوان:')} ${localizeActivityTitle(log, isEn)}`);
+    lines.push(`${L('Details:', 'التفاصيل:')} ${log.summary}`);
     if (log.operatorName) {
       lines.push(
-        `المسؤول: ${log.operatorName}${log.operatorPhone ? ` (${log.operatorPhone})` : ''}`
+        `${L('Operator:', 'المسؤول:')} ${log.operatorName}${log.operatorPhone ? ` (${log.operatorPhone})` : ''}`
       );
     }
     if (log.location || log.contractor || log.reportType) {
       lines.push(
-        `البيانات: ${[log.contractor, log.reportType, log.location, log.monthYear]
+        `${L('Data:', 'البيانات:')} ${[log.contractor, log.reportType, log.location, log.monthYear]
           .filter(Boolean)
           .join(' · ')}`
       );
     }
     if (log.changes && log.changes.length > 0) {
-      lines.push('التغييرات المطبقة:');
+      lines.push(L('Changes applied:', 'التغييرات المطبقة:'));
       log.changes.forEach((c) => {
-        lines.push(`  - ${c.label}: من "${c.oldValue}" إلى "${c.newValue}"`);
+        const label = localizeActivityFieldLabel(c.field, c.label, isEn);
+        lines.push(`  - ${label}: ${L('from', 'من')} "${c.oldValue}" ${L('to', 'إلى')} "${c.newValue}"`);
       });
     }
     lines.push('----------------------------------------------------------------');

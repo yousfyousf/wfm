@@ -3,11 +3,16 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
+import json
 from pathlib import Path
+import re
 import shutil
 import sqlite3
+import tempfile
 from typing import Iterator, Optional
 import uuid
+import zipfile
 
 from calculations import (
     DEFAULT_LOCATIONS,
@@ -107,7 +112,7 @@ class DatabaseManager:
         """Copy selected image into local attachments directory so it stays intact."""
         if not source_path:
             return ""
-        src = Path(source_path)
+        src = Path(self._resolve_attachment_path(source_path))
         if not src.exists():
             return ""
         # Already stored inside attachments_dir
@@ -123,8 +128,17 @@ class DatabaseManager:
         shutil.copy2(src, dest)
         return str(dest)
 
-    @staticmethod
-    def _row_to_record(row: sqlite3.Row) -> ReportRecord:
+    def _resolve_attachment_path(self, raw_path: str) -> str:
+        if not raw_path:
+            return ""
+        path = Path(raw_path)
+        if path.is_absolute():
+            return str(path)
+        # Portable archives store ``attachments/<filename>`` references.
+        candidate = self.attachments_dir / path.name
+        return str(candidate) if candidate.exists() else str(path)
+
+    def _row_to_record(self, row: sqlite3.Row) -> ReportRecord:
         return ReportRecord(
             id=row["id"],
             contractor=row["contractor"],
@@ -139,8 +153,8 @@ class DatabaseManager:
             report_issue=row["report_issue"] or "",
             assignment_delay_minutes=int(row["assignment_delay_minutes"]),
             assignment_issue=row["assignment_issue"] or "",
-            before_image_path=row["before_image_path"] or "",
-            after_image_path=row["after_image_path"] or "",
+            before_image_path=self._resolve_attachment_path(row["before_image_path"] or ""),
+            after_image_path=self._resolve_attachment_path(row["after_image_path"] or ""),
             month_year=row["month_year"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -368,3 +382,77 @@ class DatabaseManager:
             snap_path = self.create_sqlite_backup(Path(tmp), keep_count=0)
             return snap_path.read_bytes()
 
+    def create_portable_backup(
+        self,
+        dest_dir: Path,
+        keep_count: int = 14,
+        date_str: Optional[str] = None,
+    ) -> Path:
+        """Create an atomic ZIP backup containing SQLite and its referenced images."""
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        stamp = date_str or datetime.now().strftime("%Y-%m-%d")
+        archive_path = dest_dir / f"reports_backup_{stamp}.zip"
+        tmp_archive = dest_dir / f".reports_backup_{stamp}_{uuid.uuid4().hex[:6]}.tmp.zip"
+        database_name = f"reports_backup_{stamp}.db"
+        manifest = {
+            "format": "wfm-python-backup-v1",
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "database": database_name,
+            "attachments": 0,
+            "missing_attachments": 0,
+        }
+
+        with tempfile.TemporaryDirectory(prefix="wfm-portable-backup-") as temp_dir:
+            snapshot_path = self.create_sqlite_backup(
+                Path(temp_dir), keep_count=0, date_str=stamp
+            )
+            attachment_members: dict[str, tuple[Path, str]] = {}
+            with sqlite3.connect(snapshot_path) as conn:
+                rows = conn.execute(
+                    "SELECT id, before_image_path, after_image_path FROM reports"
+                ).fetchall()
+                for report_id, before_path, after_path in rows:
+                    updated_paths: list[str] = []
+                    for raw_path in (before_path or "", after_path or ""):
+                        if not raw_path:
+                            updated_paths.append("")
+                            continue
+                        source = Path(self._resolve_attachment_path(raw_path))
+                        if not source.is_file():
+                            manifest["missing_attachments"] += 1
+                            updated_paths.append(raw_path)
+                            continue
+                        cache_key = str(source.resolve())
+                        member = attachment_members.get(cache_key)
+                        if member is None:
+                            content_hash = hashlib.sha256(source.read_bytes()).hexdigest()[:16]
+                            safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", source.name) or "image"
+                            member_name = f"attachments/{content_hash}_{safe_name}"
+                            member = (source, member_name)
+                            attachment_members[cache_key] = member
+                        updated_paths.append(member[1])
+                    conn.execute(
+                        "UPDATE reports SET before_image_path = ?, after_image_path = ? WHERE id = ?",
+                        (updated_paths[0], updated_paths[1], report_id),
+                    )
+                conn.commit()
+
+            manifest["attachments"] = len(attachment_members)
+            with zipfile.ZipFile(tmp_archive, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.write(snapshot_path, arcname=database_name)
+                for source, member_name in attachment_members.values():
+                    archive.write(source, arcname=member_name)
+                archive.writestr(
+                    "manifest.json",
+                    json.dumps(manifest, ensure_ascii=False, indent=2),
+                )
+
+        tmp_archive.replace(archive_path)
+        if keep_count > 0:
+            backups = sorted(dest_dir.glob("reports_backup_*.zip"))
+            while len(backups) > keep_count:
+                try:
+                    backups.pop(0).unlink()
+                except OSError:
+                    pass
+        return archive_path
