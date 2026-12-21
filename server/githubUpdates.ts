@@ -269,7 +269,7 @@ export function createGitHubUpdatesClient(deps?: {
     const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO || PINNED_GITHUB_REPO);
     const channel: UpdateChannel = params.channel === 'preview' ? 'preview' : 'stable';
     const assetReleaseTag = channel === 'preview' ? 'preview-build' : 'latest-build';
-    const currentVersion = (params.currentVersion || '2.0.95').replace(/^[^\d]*/, '') || '2.0.95';
+    const currentVersion = (params.currentVersion || '2.0.96').replace(/^[^\d]*/, '') || '2.0.96';
     const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
 
     const headers: Record<string, string> = {
