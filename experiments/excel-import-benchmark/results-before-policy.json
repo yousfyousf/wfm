@@ -1,0 +1,254 @@
+{
+  "title": "WFM isolated XLSX import/export benchmark",
+  "generatedAt": "2026-12-21T01:27:35.233Z",
+  "environment": {
+    "node": "v24.22.1",
+    "platform": "linux-arm64",
+    "cpu": "Neoverse-N1",
+    "availableParallelism": 2
+  },
+  "dataNotes": {
+    "synthetic": true,
+    "customer6440": "6,440 data rows × 57 columns, geometry from comments in src/utils/fastXlsx.ts; values are generated and do not contain user/customer data.",
+    "customer9000": "9,000 data rows × 57 columns, stress size from project comments; values are generated and do not contain user/customer data.",
+    "reportExport": "9,000 generated ReportRecord entries, no images; summary and detailed export paths. The final normalization call is also timed separately against the exact detailed XLSX output.",
+    "baseline": "ExcelJS full-workbook load + row materialization + the same parseCustomerSheets conversion; not a retained production fallback timing claim.",
+    "memory": "Fresh child process per case. Parent samples Linux /proc RSS and VmHWM every 15 ms after prepared input/records are ready; incremental peak is relative to that process high-water baseline. Six-way case uses Node worker_threads, sends full parsed CustomerRecord arrays to the coordinator via structured clone, and is an approximation of browser Web Workers rather than browser telemetry."
+  },
+  "fixtures": [
+    {
+      "records": 6440,
+      "columns": 57,
+      "sharedStrings": 72240,
+      "worksheetXmlBytes": 12329786,
+      "sharedStringsXmlBytes": 3333923,
+      "compressedXlsxBytes": 1789394,
+      "fileName": "customer-6440x57.xlsx"
+    },
+    {
+      "records": 9000,
+      "columns": 57,
+      "sharedStrings": 100400,
+      "worksheetXmlBytes": 17259707,
+      "sharedStringsXmlBytes": 4636965,
+      "compressedXlsxBytes": 2506420,
+      "fileName": "customer-9000x57.xlsx"
+    }
+  ],
+  "lanePolicy": {
+    "sameSizeFilesInBatch": 63,
+    "compressedBytesPerFile": 2506420,
+    "lanesByDeviceProfile": [
+      {
+        "label": "8 GiB",
+        "cores": 12,
+        "lanes": 6
+      },
+      {
+        "label": "4 GiB",
+        "cores": 12,
+        "lanes": 2
+      },
+      {
+        "label": "2 GiB",
+        "cores": 12,
+        "lanes": 1
+      },
+      {
+        "label": "memory telemetry missing",
+        "cores": 12,
+        "lanes": 2
+      }
+    ],
+    "sixWayStressWasAboveHostParallelism": true
+  },
+  "parity": {
+    "comparedWorkload": "synthetic customer import 6,440×57",
+    "sameRecordCount": true,
+    "sameColumns": true,
+    "sameDigest": true,
+    "fastDigest": "94b3046f79cc34d42f09d5225765083b18ffe4f8273641f59c53691f7c7491be",
+    "exceljsDigest": "94b3046f79cc34d42f09d5225765083b18ffe4f8273641f59c53691f7c7491be"
+  },
+  "cases": [
+    {
+      "workload": "customer-import-6440x57-fast",
+      "fixture": {
+        "records": 6440,
+        "columns": 57,
+        "sharedStrings": 72240,
+        "worksheetXmlBytes": 12329786,
+        "sharedStringsXmlBytes": 3333923,
+        "compressedXlsxBytes": 1789394,
+        "fileName": "customer-6440x57.xlsx"
+      },
+      "mode": "fast-import",
+      "records": 6440,
+      "columns": 57,
+      "worksheetReadMs": 458.47,
+      "customerRowsMs": 110.06,
+      "totalMs": 568.55,
+      "digest": "94b3046f79cc34d42f09d5225765083b18ffe4f8273641f59c53691f7c7491be",
+      "digestMs": 114.71,
+      "baselineRssBytes": 85098496,
+      "rssAfterBytes": 231641088,
+      "heapUsedAfterBytes": 112832616,
+      "heapUsedAfterGcBytes": 43322576,
+      "externalAfterBytes": 9023954,
+      "maxRssHighWaterBytes": 235311104,
+      "baselineHeapUsedBytes": 11219560,
+      "baselineHighWaterBytes": 85557248,
+      "observedPeakRssBytes": 235311104,
+      "observedPeakCurrentRssBytes": 232132608,
+      "incrementalPeakRssBytes": 149753856
+    },
+    {
+      "workload": "customer-import-6440x57-exceljs-reference",
+      "fixture": {
+        "records": 6440,
+        "columns": 57,
+        "sharedStrings": 72240,
+        "worksheetXmlBytes": 12329786,
+        "sharedStringsXmlBytes": 3333923,
+        "compressedXlsxBytes": 1789394,
+        "fileName": "customer-6440x57.xlsx"
+      },
+      "mode": "exceljs-import",
+      "records": 6440,
+      "columns": 57,
+      "workbookLoadMs": 1958.57,
+      "worksheetMaterializationMs": 114.33,
+      "customerRowsMs": 103.74,
+      "totalMs": 2290.71,
+      "digest": "94b3046f79cc34d42f09d5225765083b18ffe4f8273641f59c53691f7c7491be",
+      "digestMs": 114.02,
+      "baselineRssBytes": 100745216,
+      "rssAfterBytes": 400211968,
+      "heapUsedAfterBytes": 190807160,
+      "heapUsedAfterGcBytes": 162729392,
+      "externalAfterBytes": 7793438,
+      "maxRssHighWaterBytes": 411877376,
+      "baselineHeapUsedBytes": 17059552,
+      "baselineHighWaterBytes": 100864000,
+      "observedPeakRssBytes": 412024832,
+      "observedPeakCurrentRssBytes": 412024832,
+      "incrementalPeakRssBytes": 311160832
+    },
+    {
+      "workload": "customer-import-9000x57-fast",
+      "fixture": {
+        "records": 9000,
+        "columns": 57,
+        "sharedStrings": 100400,
+        "worksheetXmlBytes": 17259707,
+        "sharedStringsXmlBytes": 4636965,
+        "compressedXlsxBytes": 2506420,
+        "fileName": "customer-9000x57.xlsx"
+      },
+      "mode": "fast-import",
+      "records": 9000,
+      "columns": 57,
+      "worksheetReadMs": 597.96,
+      "customerRowsMs": 149.88,
+      "totalMs": 747.85,
+      "digest": "086203ddcc9638ec034c8bc3f70deef9d00a9867df1d4ce96f768df6f11bb7b8",
+      "digestMs": 132.01,
+      "baselineRssBytes": 84779008,
+      "rssAfterBytes": 306663424,
+      "heapUsedAfterBytes": 122927616,
+      "heapUsedAfterGcBytes": 55762064,
+      "externalAfterBytes": 10534323,
+      "maxRssHighWaterBytes": 306757632,
+      "baselineHeapUsedBytes": 11207112,
+      "baselineHighWaterBytes": 85643264,
+      "observedPeakRssBytes": 306827264,
+      "observedPeakCurrentRssBytes": 306827264,
+      "incrementalPeakRssBytes": 221184000
+    },
+    {
+      "workload": "customer-import-6-way-parallel-9000x57",
+      "mode": "parallel-import",
+      "concurrency": 6,
+      "files": 6,
+      "recordsPerFile": [
+        9000,
+        9000,
+        9000,
+        9000,
+        9000,
+        9000
+      ],
+      "columns": 57,
+      "totalMs": 5162.73,
+      "fullResultsStructuredClonedToCoordinator": true,
+      "baselineRssBytes": 83353600,
+      "rssAfterBytes": 1314422784,
+      "heapUsedAfterBytes": 173837968,
+      "heapUsedAfterGcBytes": 172182592,
+      "externalAfterBytes": 4955663,
+      "maxRssHighWaterBytes": 1686421504,
+      "baselineHeapUsedBytes": 11168696,
+      "baselineHighWaterBytes": 83587072,
+      "observedPeakRssBytes": 1686568960,
+      "observedPeakCurrentRssBytes": 1686568960,
+      "incrementalPeakRssBytes": 1602981888
+    },
+    {
+      "workload": "reports-export-9000-summary",
+      "mode": "export-summary",
+      "records": 9000,
+      "format": "summary",
+      "outputBytes": 369983,
+      "totalMs": 2062.91,
+      "baselineRssBytes": 96477184,
+      "rssAfterBytes": 297459712,
+      "heapUsedAfterBytes": 72314728,
+      "heapUsedAfterGcBytes": 22839392,
+      "externalAfterBytes": 19433448,
+      "maxRssHighWaterBytes": 344444928,
+      "baselineHeapUsedBytes": 21556216,
+      "baselineHighWaterBytes": 96612352,
+      "observedPeakRssBytes": 344580096,
+      "observedPeakCurrentRssBytes": 344580096,
+      "incrementalPeakRssBytes": 247967744
+    },
+    {
+      "workload": "reports-export-9000-detailed",
+      "mode": "export-detailed",
+      "records": 9000,
+      "format": "detailed",
+      "outputBytes": 923527,
+      "totalMs": 3593.01,
+      "baselineRssBytes": 98471936,
+      "rssAfterBytes": 469823488,
+      "heapUsedAfterBytes": 235337760,
+      "heapUsedAfterGcBytes": 23034184,
+      "externalAfterBytes": 36194780,
+      "maxRssHighWaterBytes": 469823488,
+      "baselineHeapUsedBytes": 21551984,
+      "baselineHighWaterBytes": 98836480,
+      "observedPeakRssBytes": 469987328,
+      "observedPeakCurrentRssBytes": 469987328,
+      "incrementalPeakRssBytes": 371150848
+    },
+    {
+      "workload": "no-image-export-normalization-pass",
+      "mode": "normalize-only",
+      "inputBytes": 923527,
+      "outputBytes": 923527,
+      "totalMs": 8.65,
+      "drawingsExpected": false,
+      "baselineRssBytes": 82849792,
+      "rssAfterBytes": 83767296,
+      "heapUsedAfterBytes": 11478296,
+      "heapUsedAfterGcBytes": 11341400,
+      "externalAfterBytes": 6802720,
+      "maxRssHighWaterBytes": 90157056,
+      "baselineHeapUsedBytes": 11187176,
+      "baselineHighWaterBytes": 83369984,
+      "observedPeakRssBytes": 90157056,
+      "observedPeakCurrentRssBytes": 84041728,
+      "incrementalPeakRssBytes": 6787072
+    }
+  ]
+}

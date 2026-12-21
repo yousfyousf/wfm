@@ -9,15 +9,15 @@ import {
 } from './cursor';
 
 test('sanitizeCursorStyle validates all desktop cursor presets safely', () => {
-  assert.equal(DEFAULT_CUSTOM_CURSOR_STYLE, 'ethereal-orb');
+  assert.equal(DEFAULT_CUSTOM_CURSOR_STYLE, 'system');
   assert.equal(CUSTOM_CURSOR_OPTIONS.length, 5);
 
   assert.equal(sanitizeCursorStyle('wameed-mini'), 'wameed-mini');
   assert.equal(sanitizeCursorStyle('precision-dot'), 'precision-dot');
   assert.equal(sanitizeCursorStyle('soft-ring'), 'soft-ring');
   assert.equal(sanitizeCursorStyle('system'), 'system');
-  assert.equal(sanitizeCursorStyle('invalid-style'), DEFAULT_CUSTOM_CURSOR_STYLE);
-  assert.equal(sanitizeCursorStyle(undefined), DEFAULT_CUSTOM_CURSOR_STYLE);
+  assert.equal(sanitizeCursorStyle('invalid-style'), 'system');
+  assert.equal(sanitizeCursorStyle(undefined), 'system');
 });
 
 test('isCustomCursorSupportedRuntime restricts custom cursor strictly to desktop fine-pointer environments', () => {

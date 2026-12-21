@@ -62,20 +62,15 @@ import {
   type DailyBrowserNotificationPayload,
   type EmailSummarySendOutcome,
 } from '../utils/browserNotification';
-import {
-  CURRENT_APP_VERSION,
-  type AppUpdateCheckResult,
-  type InAppUpdateProgress,
-  type OperatorProfile,
-} from '../utils/operatorProfile';
-import { LOCKED_UPDATE_REPO } from '../utils/versionTracker';
-import { getAppDownloadLinks } from '../utils/runtimeEnv';
+import type { OperatorProfile } from '../utils/operatorProfile';
 import {
   resolveEffectiveDriveWebhookUrl,
   testDriveSyncConnection,
   type DriveSyncTestResult,
 } from '../utils/realtimeOneDriveSync';
 import { useLanguage } from '../utils/i18n';
+import { toUserFacingError } from '../utils/userFacingError';
+import UserAiKeySettings from './UserAiKeySettings';
 import {
   isDesktopElectronAvailable,
   loadDesktopBackgroundSettings,
@@ -119,13 +114,6 @@ interface OneDriveSettingsModalProps {
   operatorProfile?: OperatorProfile;
   onOpenUserRegistration?: () => void;
   onOpenSplashScreen?: () => void;
-  updateCheckResult?: AppUpdateCheckResult | null;
-  updateChecking?: boolean;
-  onCheckUpdatesNow?: () => Promise<void> | void;
-  onInstallUpdateNow?: () => Promise<void> | void;
-  inAppUpdating?: boolean;
-  inAppUpdateProgress?: InAppUpdateProgress | null;
-  inAppUpdateError?: string | null;
   onOpenComposio?: () => void;
   isAppLockEnabled?: boolean;
   onOpenAppLockSettings?: () => void;
@@ -158,13 +146,6 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   operatorProfile,
   onOpenUserRegistration,
   onOpenSplashScreen,
-  updateCheckResult,
-  updateChecking = false,
-  onCheckUpdatesNow,
-  onInstallUpdateNow,
-  inAppUpdating = false,
-  inAppUpdateProgress = null,
-  inAppUpdateError = null,
   onOpenComposio,
   isAppLockEnabled = false,
   onOpenAppLockSettings,
@@ -179,7 +160,6 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
-  const appDownloadLinks = getAppDownloadLinks();
   const [draft, setDraft] = useState<OneDriveSettings>(settings);
   const [bgDraft, setBgDraft] = useState<DesktopBackgroundSettings>(
     () => desktopBgSettings || loadDesktopBackgroundSettings()
@@ -295,7 +275,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
     }
     if (onSendTestBrowserNotification) {
       const res = await onSendTestBrowserNotification(draft, dailyPreview);
-      setNotifStatusMsg(res.message);
+      setNotifStatusMsg(toUserFacingError(res.message, res.sent
+        ? isEn ? 'Test notification sent.' : 'تم إرسال الإشعار التجريبي.'
+        : isEn ? 'Could not send the test notification.' : 'تعذر إرسال الإشعار التجريبي.', isEn));
     }
   };
 
@@ -338,7 +320,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
     }
     if (onSendTestExceededPushNotification) {
       const res = await onSendTestExceededPushNotification(draft);
-      setExceededPushStatusMsg(res.message);
+      setExceededPushStatusMsg(toUserFacingError(res.message, res.sent
+        ? isEn ? 'Test notification sent.' : 'تم إرسال الإشعار التجريبي.'
+        : isEn ? 'Could not send the test notification.' : 'تعذر إرسال الإشعار التجريبي.', isEn));
     }
   };
 
@@ -430,6 +414,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               <input
                 id="excel-filename"
                 value={draft.excelFilename}
+                dir="auto"
                 onChange={(e) =>
                   setDraft({ ...draft, excelFilename: e.target.value })
                 }
@@ -498,7 +483,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   {settings.lastAutoBackupDate || (isEn ? 'Not yet' : 'لم يتم بعد')}
                 </span>
                 {settings.lastAutoBackupStatus ? (
-                  <bdi className="inline-block ms-1">{`· ${settings.lastAutoBackupStatus}`}</bdi>
+                  <bdi dir="auto" className="inline-block ms-1">{`· ${toUserFacingError(settings.lastAutoBackupStatus, isEn ? 'Status unavailable' : 'الحالة غير متاحة', isEn)}`}</bdi>
                 ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -585,7 +570,13 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                             onClick={() => {
                               setBackupRestoringDate(snap.backupDate);
                               void onRestoreAutoBackup(snap.backupDate)
-                                .then((res) => setBackupRestoreMsg(res.message))
+                                .then((res) => setBackupRestoreMsg(toUserFacingError(
+                                  res.message,
+                                  res.ok
+                                    ? isEn ? `Restored ${res.addedCount} record(s).` : `تمت استعادة ${res.addedCount} سجل.`
+                                    : isEn ? 'Could not restore this backup.' : 'تعذرت استعادة هذه النسخة الاحتياطية.',
+                                  isEn
+                                )))
                                 .catch(() =>
                                   setBackupRestoreMsg(
                                     isEn ? 'Restore failed.' : 'تعذرت الاستعادة.'
@@ -610,12 +601,14 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 </ul>
               )}
               {backupRestoreMsg && (
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-400" role="status">
+                <p dir="auto" className="text-[11px] text-emerald-700 dark:text-emerald-400" role="status">
                   {backupRestoreMsg}
                 </p>
               )}
             </div>
           </div>
+
+          <UserAiKeySettings />
 
           {onOpenAppLockSettings && isAppLockEnabled && (
             <div
@@ -709,7 +702,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 <div>
                   {isEn ? 'Name: ' : 'الاسم: '}
                   <strong className="text-slate-900 dark:text-white">
-                    {operatorProfile?.name || (isEn ? 'Not registered yet' : 'غير مسجل بعد')}
+                    <bdi dir="auto">{operatorProfile?.name || (isEn ? 'Not registered yet' : 'غير مسجل بعد')}</bdi>
                   </strong>
                 </div>
                 <div>
@@ -1031,180 +1024,6 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               </p>
             </div>
 
-            <div
-              data-testid="settings-app-updates-card"
-              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
-                  <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                  {isEn ? 'GitHub App Updates' : 'تحديثات التطبيق من مستودع GitHub'}
-                </div>
-                <span className="font-mono-num text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  v{CURRENT_APP_VERSION}
-                </span>
-              </div>
-
-              <div className="space-y-1.5 pt-0.5">
-                <span className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                  {isEn ? 'Locked Official Update Repository:' : 'المستودع الرسمي المثبّت للتحديثات:'}
-                </span>
-                <div
-                  data-testid="locked-github-repo-badge"
-                  dir="ltr"
-                  className="flex items-center justify-between rounded-md border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-1.5 text-xs font-mono font-bold text-emerald-900 dark:text-emerald-200"
-                >
-                  <span>{LOCKED_UPDATE_REPO}</span>
-                  <span className="inline-flex items-center gap-1 text-[10px] font-sans font-semibold text-emerald-700 dark:text-emerald-300">
-                    <Lock className="w-3 h-3" aria-hidden="true" />
-                    {isEn ? 'Locked' : 'مثبّت'}
-                  </span>
-                </div>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {isEn
-                    ? 'The official repository is locked and cannot be changed. Private repo tokens are read server-side only.'
-                    : 'المستودع الرسمي مثبّت ولا يمكن تغييره أو استيراد تحديثات من مصدر خارجي. يتم قراءة توكن المستودعات الخاصة من بيئة الخادم فقط.'}
-                </p>
-              </div>
-
-              {updateCheckResult ? (
-                <div
-                  data-testid="update-check-status-box"
-                  className={`rounded-md px-2.5 py-2 text-[11px] border space-y-1.5 ${
-                    updateCheckResult.hasUpdate ||
-                    updateCheckResult.source === 'github_private_or_not_found'
-                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
-                      : 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
-                  }`}
-                >
-                  <div className="font-bold flex items-center justify-between gap-2">
-                    <span>{updateCheckResult.releaseTitle}</span>
-                    {updateCheckResult.commitSha && (
-                      <span className="font-mono-num text-[10px] opacity-80">
-                        #{updateCheckResult.commitSha}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-between gap-2 font-mono-num text-[11px] bg-black/5 dark:bg-white/5 rounded px-2 py-1">
-                    <div>
-                      <span>{isEn ? 'Current: ' : 'النسخة الحالية: '}<strong>v{updateCheckResult.currentVersion}</strong></span>
-                      {updateCheckResult.localPublishedDate && (
-                        <span className="block text-[9px] opacity-75">
-                          {isEn ? 'Date: ' : 'تاريخ: '}{updateCheckResult.localPublishedDate}
-                        </span>
-                      )}
-                    </div>
-                    <span>{isEn ? '→' : '←'}</span>
-                    <div className="text-left">
-                      <span>
-                        {isEn ? 'On GitHub: ' : 'على مستودع GitHub: '}
-                        <strong className={updateCheckResult.hasUpdate ? 'text-amber-700 dark:text-amber-400 font-bold' : 'text-slate-700 dark:text-slate-300 font-bold'}>
-                          v{updateCheckResult.latestVersion}
-                        </strong>
-                      </span>
-                      <span className="block text-[9px] opacity-75">
-                        {isEn ? 'GitHub Date: ' : 'تاريخ GitHub: '}{updateCheckResult.publishedDate || '—'}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="opacity-85 mt-0.5 whitespace-pre-line">
-                    {updateCheckResult.releaseNotes}
-                  </div>
-                  <div className="text-[10px] font-mono-num opacity-75 mt-1">
-                    {isEn ? 'Last checked: ' : 'آخر فحص: '}{updateCheckResult.checkedAt}
-                  </div>
-                </div>
-              ) : (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {isEn ? 'Checks for the latest available release when triggered.' : 'يفحص التطبيق أحدث إصدار متاح للبرنامج تلقائياً عند الضغط على التحقق.'}
-                </p>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 bg-sky-500/10 border border-sky-500/25 rounded-lg px-2.5 py-1.5">
-                  {isEn
-                    ? 'Tip: Use the external "Check for Updates" button next to the version badge in the top bar.'
-                    : 'تلميح: استخدم زر «تحقق من التحديث» الخارجي المباشر بجانب رقم الإصدار في الشريط العلوي.'}
-                </span>
-                {onInstallUpdateNow && updateCheckResult?.hasUpdate && (
-                  <button
-                    type="button"
-                    data-testid="settings-in-app-update-btn"
-                    disabled={inAppUpdating}
-                    onClick={() => {
-                      void onInstallUpdateNow();
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${inAppUpdating ? 'animate-spin' : ''}`} />
-                    {inAppUpdating
-                      ? isEn ? 'Updating...' : 'جاري التحديث...'
-                      : isEn
-                      ? `Install Update (v${updateCheckResult.latestVersion}) In-App`
-                      : `تثبيت التحديث الجديد (v${updateCheckResult.latestVersion}) داخل البرنامج`}
-                  </button>
-                )}
-                {updateCheckResult?.hasUpdate && (
-                  <>
-                    <a
-                      href={
-                        /^https?:\/\//i.test(updateCheckResult.exeDownloadUrl)
-                          ? updateCheckResult.exeDownloadUrl
-                          : appDownloadLinks.external
-                          ? appDownloadLinks.exe
-                          : updateCheckResult.exeDownloadUrl
-                      }
-                      {...(appDownloadLinks.external ||
-                      /^https?:\/\//i.test(updateCheckResult.exeDownloadUrl)
-                        ? { target: '_blank', rel: 'noopener noreferrer' }
-                        : {})}
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-900"
-                    >
-                      <Monitor className="w-3 h-3" />
-                      {isEn ? 'Download EXE' : 'تنزيل EXE'}
-                    </a>
-                    <a
-                      href={
-                        /^https?:\/\//i.test(updateCheckResult.apkDownloadUrl)
-                          ? updateCheckResult.apkDownloadUrl
-                          : appDownloadLinks.external
-                          ? appDownloadLinks.apk
-                          : updateCheckResult.apkDownloadUrl
-                      }
-                      {...(appDownloadLinks.external ||
-                      /^https?:\/\//i.test(updateCheckResult.apkDownloadUrl)
-                        ? { target: '_blank', rel: 'noopener noreferrer' }
-                        : {})}
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800"
-                    >
-                      <Smartphone className="w-3 h-3" />
-                      {isEn ? 'Download APK' : 'تنزيل APK'}
-                    </a>
-                  </>
-                )}
-              </div>
-
-              {inAppUpdateProgress && (
-                <div className="rounded-md border border-sky-200 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/40 px-2.5 py-2 space-y-1">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-sky-900 dark:text-sky-200">
-                    <span>{inAppUpdateProgress.message}</span>
-                    <span className="font-mono-num">{inAppUpdateProgress.percent}%</span>
-                  </div>
-                  <div className="h-1.5 w-full rounded-full bg-sky-200 dark:bg-sky-900 overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-600 transition-all duration-200"
-                      style={{ width: `${Math.max(5, Math.min(100, inAppUpdateProgress.percent))}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {inAppUpdateError && (
-                <div className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 dark:text-red-300">
-                  {inAppUpdateError}
-                </div>
-              )}
-            </div>
           </div>
 
         </div>

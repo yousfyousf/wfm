@@ -8,6 +8,7 @@ import {
   CODE_TEMPLATE_EXAMPLE,
   parseCodeTemplateDefinition,
 } from '../utils/flowmeterMonthlyTemplate';
+import { useLanguage } from '../utils/i18n';
 
 /**
  * تصميم قالب بالكود: تعريف JSON تعريفي آمن فقط.
@@ -16,7 +17,10 @@ import {
 export const CodeTemplateDesigner: React.FC<{
   isEn?: boolean;
   onApplyTemplate: (tpl: PublicSharedTemplate) => void | Promise<void>;
-}> = ({ isEn = false, onApplyTemplate }) => {
+}> = (props) => {
+  const { onApplyTemplate } = props;
+  const { language, dir } = useLanguage();
+  const isEn = language === 'en';
   const [code, setCode] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const validation = useMemo(
@@ -39,7 +43,7 @@ export const CodeTemplateDesigner: React.FC<{
       programName: def.name,
       columnTitles: {},
       customColumns: def.columns.map((c) => ({ id: c.id, name: c.name, type: c.type })),
-      createdByName: 'قالب مصمم بالكود',
+      createdByName: isEn ? 'Code-designed template' : 'قالب مصمم بالكود',
       createdAt: now,
       updatedAt: now,
       isActive: true,
@@ -51,6 +55,8 @@ export const CodeTemplateDesigner: React.FC<{
     <div
       data-testid="code-template-designer"
       className="glass-subtle rounded-2xl p-4 space-y-3 border border-violet-500/30"
+      dir={dir}
+      lang={language}
     >
       <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
         <Code2 className="w-4 h-4 text-violet-500" />

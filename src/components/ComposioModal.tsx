@@ -1,37 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import type { User as FirebaseUser } from 'firebase/auth';
 import {
   X,
   Link2,
   Unlink,
   RefreshCw,
-  Send,
   CheckCircle2,
   AlertTriangle,
   ExternalLink,
   Copy,
   Check,
-  Terminal,
   PlugZap,
-  ChevronDown,
-  ChevronUp,
   Sparkles,
   Wrench,
-  Calendar,
-  Mail,
-  FileSpreadsheet,
-  HardDrive,
   Search,
-  UserCheck,
-  LogOut,
-  ShieldCheck,
 } from 'lucide-react';
 import type { ReportRecord } from '../utils/reportLogic';
 import type { OperatorProfile } from '../utils/operatorProfile';
 import {
-  buildComposioReportsSummary,
   disconnectComposioAccount,
-  executeComposioTool,
   fetchComposioStatus,
   fetchComposioTools,
   getOrCreateUserCloudId,
@@ -42,25 +28,13 @@ import {
   runComposioNaturalLanguageQuery,
   saveEnabledComposioTools,
   setCustomUserCloudId,
-  syncReportsViaComposio,
   type ComposioClientStatus,
   type ComposioNaturalLanguageResponse,
   type ComposioToolCatalogItem,
   type ComposioToolkitItem,
 } from '../utils/composioService';
-import {
-  getGoogleWorkspaceAccessToken,
-  initGoogleWorkspaceAuth,
-  signInWithGoogleWorkspace,
-  signOutGoogleWorkspace,
-} from '../utils/googleWorkspaceAuth';
-import {
-  createFollowupCalendarEvent,
-  exportReportsToUserSheet,
-  sendSummaryViaUserGmail,
-  uploadReportSummaryToUserDrive,
-} from '../utils/googleWorkspaceApi';
 import { useLanguage } from '../utils/i18n';
+import { toProviderFacingError } from '../utils/providerError';
 
 interface ComposioModalProps {
   isOpen: boolean;
@@ -72,15 +46,14 @@ interface ComposioModalProps {
   onNotify?: (type: 'success' | 'error' | 'info', message: string) => void;
 }
 
-type ModalTab = 'nl_query' | 'tools' | 'my_google' | 'apps';
+type ModalTab = 'nl_query' | 'tools' | 'apps';
 
-const QUICK_SYNC_TOOLKITS = ['gmail', 'slack', 'googledrive', 'github'] as const;
-
+const isGoogleToolkitSlug = (slug: string) => /^(?:google|gmail)/i.test(slug.trim().replace(/[^a-z0-9]/gi, ''));
 const TOOL_CATEGORIES = [
   { id: 'all', ar: 'الكل', en: 'All' },
   { id: 'email', ar: 'البريد الإلكتروني', en: 'Email' },
   { id: 'calendar', ar: 'التقويم', en: 'Calendar' },
-  { id: 'storage', ar: 'التخزين والجداول', en: 'Storage & Sheets' },
+  { id: 'storage', ar: 'التخزين', en: 'Storage' },
   { id: 'communication', ar: 'التواصل', en: 'Communication' },
   { id: 'productivity', ar: 'الإنتاجية', en: 'Productivity' },
   { id: 'dev', ar: 'المطورين', en: 'Developer' },
@@ -99,12 +72,11 @@ const NL_PROMPT_PRESETS = {
   ],
 } as const;
 
-interface PendingWorkspaceConfirm {
-  actionType: 'drive_upload' | 'sheets_export' | 'gmail_send' | 'calendar_event';
-  title: string;
-  description: string;
-  payloadPreview: string;
-  execute: (token: string) => Promise<void>;
+export function isComposioAuthFailureMessage(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const message = data as { type?: unknown; status?: unknown };
+  const status = typeof message.status === 'string' ? message.status.toLowerCase() : '';
+  return message.type === 'COMPOSIO_AUTH_FAILURE' || ['failed', 'failure', 'error'].includes(status);
 }
 
 export const ComposioModal: React.FC<ComposioModalProps> = ({
@@ -118,6 +90,8 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
+  const safeError = (raw: unknown, fallback: string) =>
+    toProviderFacingError(raw, fallback, isEn);
   const [activeTab, setActiveTab] = useState<ModalTab>('nl_query');
   const [cloudUserId, setCloudUserId] = useState<string>(() =>
     getOrCreateUserCloudId(operatorProfile)
@@ -153,46 +127,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
   const [nlBusy, setNlBusy] = useState<boolean>(false);
   const [nlResult, setNlResult] = useState<ComposioNaturalLanguageResponse | null>(null);
 
-  // Quick report sync state
-  const [syncToolkit, setSyncToolkit] = useState<string>('gmail');
-  const [syncTarget, setSyncTarget] = useState<string>('');
-  const [syncSubject, setSyncSubject] = useState<string>('');
-  const [syncBody, setSyncBody] = useState<string>('');
-  const [syncing, setSyncing] = useState<boolean>(false);
-
-  // Personal 1P Google Workspace state (in-memory access token only)
-  const [googleUser, setGoogleUser] = useState<FirebaseUser | null>(null);
-  const [googleToken, setGoogleToken] = useState<string | null>(() =>
-    getGoogleWorkspaceAccessToken()
-  );
-  const [googleAuthBusy, setGoogleAuthBusy] = useState<boolean>(false);
-  const [workspaceActionBusy, setWorkspaceActionBusy] = useState<boolean>(false);
-  const [wsEmailTo, setWsEmailTo] = useState<string>('');
-  const [wsCalendarTitle, setWsCalendarTitle] = useState<string>(() =>
-    isEn
-      ? 'Review reports exceeding assignment limit'
-      : 'مراجعة البلاغات المتجاوزة لمدة الإسناد'
-  );
-  const [wsCalendarDate, setWsCalendarDate] = useState<string>(() =>
-    new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
-  );
-  const [wsCalendarTime, setWsCalendarTime] = useState<string>('10:00');
-  const [pendingConfirm, setPendingConfirm] = useState<PendingWorkspaceConfirm | null>(null);
-
-  // Advanced direct tool execution
-  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
-  const [toolSlugInput, setToolSlugInput] = useState<string>(
-    'GITHUB_GET_THE_AUTHENTICATED_USER'
-  );
-  const [toolArgsInput, setToolArgsInput] = useState<string>('{}');
-  const [executingTool, setExecutingTool] = useState<boolean>(false);
-  const [toolOutput, setToolOutput] = useState<string | null>(null);
-
   const wasOpenRef = React.useRef<boolean>(false);
-  const reportsRef = React.useRef(reports);
-  reportsRef.current = reports;
-  const thresholdMinutesRef = React.useRef(thresholdMinutes);
-  thresholdMinutesRef.current = thresholdMinutes;
 
   useEffect(() => {
     const resolved = getOrCreateUserCloudId(operatorProfile);
@@ -201,20 +136,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     setEnabledToolSlugs(loadEnabledComposioTools(resolved));
   }, [operatorProfile]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const unsubscribe = initGoogleWorkspaceAuth(
-      (user, token) => {
-        setGoogleUser(user);
-        setGoogleToken(token);
-      },
-      (user) => {
-        setGoogleUser(user);
-        setGoogleToken(getGoogleWorkspaceAccessToken());
-      }
-    );
-    return unsubscribe;
-  }, [isOpen]);
+
 
   const loadStatus = useCallback(
     async (targetUserId: string = cloudUserId) => {
@@ -223,26 +145,13 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
         const next = await fetchComposioStatus(targetUserId, language);
         setStatus(next);
         if (next.error) {
-          setFeedback({ type: 'error', message: next.error });
-        }
-        const nextToolkits = Array.isArray(next?.toolkits) ? next.toolkits : [];
-        const connectedQuick = nextToolkits.find(
-          (t) =>
-            t.connected &&
-            QUICK_SYNC_TOOLKITS.includes(t.slug as (typeof QUICK_SYNC_TOOLKITS)[number])
-        );
-        if (connectedQuick) {
-          setSyncToolkit(connectedQuick.slug);
+          setFeedback({ type: 'error', message: safeError(next.error, isEn ? 'Could not load Composio integration status.' : 'تعذر تحميل حالة تكامل Composio.') });
         }
       } catch (err) {
         setFeedback({
           type: 'error',
           message:
-            err instanceof Error
-              ? err.message
-              : isEn
-              ? 'Could not load Composio integration status.'
-              : 'تعذر تحميل حالة التكامل مع Composio.',
+            safeError(err, isEn ? 'Could not load Composio integration status.' : 'تعذر تحميل حالة تكامل Composio.'),
         });
       } finally {
         setLoading(false);
@@ -276,15 +185,6 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     if (wasOpenRef.current) return;
     wasOpenRef.current = true;
     setFeedback(null);
-    setToolOutput(null);
-    setPendingConfirm(null);
-    const preview = buildComposioReportsSummary(
-      reportsRef.current,
-      thresholdMinutesRef.current,
-      language
-    );
-    setSyncSubject(preview.subject);
-    setSyncBody(preview.summaryText);
     void loadStatusRef.current();
     void loadToolsCatalogRef.current();
   }, [isOpen, language]);
@@ -293,7 +193,20 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     if (!isOpen) return;
     const handleMessage = (event: MessageEvent) => {
       if (!isAllowedComposioMessageOrigin(event.origin)) return;
-      const data = event.data as { type?: string; connectedAccountId?: string } | null;
+      const data = event.data as {
+        type?: string;
+        status?: string;
+        connectedAccountId?: string;
+      } | null;
+      if (isComposioAuthFailureMessage(data)) {
+        setFeedback({
+          type: 'error',
+          message: isEn
+            ? 'Account linking failed. Please try again and refresh the integration status.'
+            : 'تعذر ربط الحساب. يرجى المحاولة مرة أخرى ثم تحديث حالة التكامل.',
+        });
+        return;
+      }
       if (data && data.type === 'COMPOSIO_AUTH_SUCCESS') {
         const msg = isEn
           ? 'Your account was linked via Composio and status refreshed.'
@@ -371,118 +284,30 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
         setFeedback({
           type: 'error',
           message:
-            res.error ||
-            (isEn ? 'Could not run AI query.' : 'تعذر تنفيذ الاستعلام الذكي.'),
+            safeError(res.error, isEn ? 'Could not run the AI query.' : 'تعذر تنفيذ الاستعلام الذكي.'),
         });
       }
     } catch (err) {
       setFeedback({
         type: 'error',
         message:
-          err instanceof Error
-            ? err.message
-            : isEn
-            ? 'Could not reach AI Assistant service.'
-            : 'تعذر الاتصال بخدمة المساعد الذكي.',
+          safeError(err, isEn ? 'Could not reach the AI assistant service.' : 'تعذر الاتصال بخدمة المساعد الذكي.'),
       });
     } finally {
       setNlBusy(false);
     }
   };
 
-  const handleGoogleSignIn = async () => {
-    setGoogleAuthBusy(true);
-    setFeedback(null);
-    try {
-      const res = await signInWithGoogleWorkspace();
-      setGoogleUser(res.user);
-      setGoogleToken(res.accessToken);
-      if (!wsEmailTo && res.user.email) {
-        setWsEmailTo(res.user.email);
-      }
-      const msg = isEn
-        ? `Personal Google account (${res.user.email || res.user.displayName || 'User'}) linked successfully.`
-        : `تم ربط حساب Google الشخصي (${res.user.email || res.user.displayName || 'مستخدم'}) بنجاح.`;
-      setFeedback({ type: 'success', message: msg });
-      onNotify?.('success', msg);
-      void loadStatus();
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : isEn
-            ? 'Could not sign in with your personal Google account.'
-            : 'تعذر تسجيل الدخول عبر حساب Google الشخصي.',
-      });
-    } finally {
-      setGoogleAuthBusy(false);
-    }
-  };
-
-  const handleGoogleSignOut = async () => {
-    await signOutGoogleWorkspace();
-    setGoogleUser(null);
-    setGoogleToken(null);
-    setPendingConfirm(null);
-    setFeedback({
-      type: 'info',
-      message: isEn
-        ? 'Signed out of personal Google account and cleared temporary token.'
-        : 'تم تسجيل الخروج من حساب Google الشخصي ومسح الرمز المؤقت.',
-    });
-  };
-
-  const ensureGoogleTokenOrPrompt = async (): Promise<string | null> => {
-    const existing = googleToken || getGoogleWorkspaceAccessToken();
-    if (existing) return existing;
-    setFeedback({
-      type: 'info',
-      message: isEn
-        ? 'Please click Sign in with Google first to authorize your personal account.'
-        : 'يرجى الضغط على زر تسجيل الدخول بحساب Google أولاً لمنح الإذن لحسابك الشخصي.',
-    });
-    return null;
-  };
-
-  const requestWorkspaceConfirm = async (config: PendingWorkspaceConfirm) => {
-    const token = await ensureGoogleTokenOrPrompt();
-    if (!token) return;
-    setPendingConfirm(config);
-  };
-
-  const handleConfirmWorkspaceAction = async () => {
-    if (!pendingConfirm) return;
-    const token = await ensureGoogleTokenOrPrompt();
-    if (!token) {
-      setPendingConfirm(null);
-      return;
-    }
-
-    setWorkspaceActionBusy(true);
-    setFeedback(null);
-    try {
-      await pendingConfirm.execute(token);
-      setPendingConfirm(null);
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : isEn
-            ? 'Could not complete the operation on your Google account.'
-            : 'تعذر إتمام العملية على حساب Google.',
-      });
-    } finally {
-      setWorkspaceActionBusy(false);
-    }
-  };
-
   const handleConnectToolkit = async (slug: string, authConfigId?: string) => {
     const cleanSlug = slug.trim().toLowerCase();
     if (!cleanSlug) return;
+    if (isGoogleToolkitSlug(cleanSlug)) {
+      setFeedback({
+        type: 'error',
+        message: isEn ? 'Google integrations are temporarily unavailable.' : 'تكاملات Google متوقفة مؤقتًا.',
+      });
+      return;
+    }
 
     setBusyToolkit(cleanSlug);
     setFeedback(null);
@@ -497,10 +322,9 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
         setFeedback({
           type: 'error',
           message:
-            res.error ||
-            (isEn
-              ? `Could not generate authorization link for ${cleanSlug}.`
-              : `تعذر إنشاء رابط الربط لتطبيق ${cleanSlug}.`),
+            safeError(res.error, isEn
+            ? `Could not generate an authorization link for ${cleanSlug}.`
+            : `تعذر إنشاء رابط تفويض للتطبيق ${cleanSlug}.` ),
         });
         return;
       }
@@ -527,11 +351,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       setFeedback({
         type: 'error',
         message:
-          err instanceof Error
-            ? err.message
-            : isEn
-            ? 'Failed to connect to Composio server.'
-            : 'فشل الاتصال بخادم Composio.',
+          safeError(err, isEn ? 'Could not connect to the Composio service.' : 'تعذر الاتصال بخدمة Composio.'),
       });
     } finally {
       setBusyToolkit(null);
@@ -547,7 +367,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       if (!res.ok) {
         setFeedback({
           type: 'error',
-          message: res.error || (isEn ? 'Could not disconnect account.' : 'تعذر فصل الحساب.'),
+          message: safeError(res.error, isEn ? 'Could not disconnect the account.' : 'تعذر فصل الحساب.'),
         });
         return;
       }
@@ -567,121 +387,6 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     }
   };
 
-  const handleSendSync = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSyncing(true);
-    setFeedback(null);
-    try {
-      const selectedItem = (status?.toolkits || []).find((t) => t.slug === syncToolkit);
-      const res = await syncReportsViaComposio({
-        toolkitSlug: syncToolkit,
-        userId: status?.userId || cloudUserId,
-        connectedAccountId: selectedItem?.connectedAccountId,
-        target: syncTarget.trim() || undefined,
-        subject: syncSubject.trim(),
-        summaryText: syncBody,
-      });
-      if (!res.ok) {
-        setFeedback({
-          type: 'error',
-          message:
-            res.error ||
-            (isEn
-              ? 'Could not send reports summary via Composio.'
-              : 'تعذر إرسال ملخص البلاغات عبر Composio.'),
-        });
-        return;
-      }
-      const msg = isEn
-        ? `Reports summary sent via ${selectedItem?.name || syncToolkit} successfully.`
-        : `تم إرسال ملخص البلاغات عبر ${selectedItem?.name || syncToolkit} بنجاح.`;
-      setFeedback({ type: 'success', message: msg });
-      onNotify?.('success', msg);
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : isEn
-            ? 'Sync failed.'
-            : 'تعذر تنفيذ المزامنة.',
-      });
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const handleExecuteCustomTool = async () => {
-    const slug = toolSlugInput.trim().toUpperCase();
-    if (!slug) {
-      setFeedback({
-        type: 'error',
-        message: isEn ? 'Please enter a Tool Slug.' : 'يرجى إدخال اسم الأداة (Tool Slug).',
-      });
-      return;
-    }
-
-    let parsedArgs: Record<string, unknown> = {};
-    try {
-      const raw = toolArgsInput.trim() || '{}';
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setFeedback({
-          type: 'error',
-          message: isEn
-            ? 'Arguments must be a valid JSON object.'
-            : 'المعطيات (Arguments) يجب أن تكون بصيغة كائن JSON صالح.',
-        });
-        return;
-      }
-      parsedArgs = parsed as Record<string, unknown>;
-    } catch {
-      setFeedback({
-        type: 'error',
-        message: isEn
-          ? 'Invalid JSON syntax in arguments field.'
-          : 'صيغة JSON في حقل المعطيات غير صحيحة.',
-      });
-      return;
-    }
-
-    setExecutingTool(true);
-    setToolOutput(null);
-    setFeedback(null);
-    try {
-      const res = await executeComposioTool({
-        toolSlug: slug,
-        userId: status?.userId || cloudUserId,
-        argumentsPayload: parsedArgs,
-      });
-      setToolOutput(JSON.stringify(res, null, 2));
-      if (res.ok) {
-        setFeedback({
-          type: 'success',
-          message: isEn ? `Executed tool ${slug} successfully.` : `تم تنفيذ الأداة ${slug} بنجاح.`,
-        });
-      } else {
-        setFeedback({
-          type: 'error',
-          message: res.error || (isEn ? `Tool ${slug} execution failed.` : `فشل تنفيذ الأداة ${slug}.`),
-        });
-      }
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : isEn
-            ? 'Could not contact tool execution service.'
-            : 'تعذر الاتصال بخدمة تنفيذ الأدوات.',
-      });
-    } finally {
-      setExecutingTool(false);
-    }
-  };
-
   const handleCopyCallbackUrl = async () => {
     if (!status?.callbackUrl) return;
     try {
@@ -693,24 +398,18 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     }
   };
 
-  const connectedQuickToolkits = (status?.toolkits || []).filter((t) =>
-    QUICK_SYNC_TOOLKITS.includes(t.slug as (typeof QUICK_SYNC_TOOLKITS)[number])
-  );
-  const selectedSyncItem = (status?.toolkits || []).find((t) => t.slug === syncToolkit);
-  const previewSummary = buildComposioReportsSummary(reports, thresholdMinutes, language);
-
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-labelledby="composio-modal-title"
       dir={isRtl ? 'rtl' : 'ltr'}
       data-testid="composio-modal"
     >
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 rounded-none sm:rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl w-full sm:max-w-5xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="shrink-0 flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-[#1E3A5F] text-white flex items-center justify-center shrink-0">
               <PlugZap className="w-5 h-5" aria-hidden="true" />
@@ -721,13 +420,13 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 className="text-base font-bold text-slate-900 dark:text-slate-100"
               >
                 {isEn
-                  ? 'Cloud Integrations & AI Hub (Composio & Google)'
-                  : 'مركز التكاملات السحابية والذكاء الاصطناعي (Composio & Google)'}
+                  ? 'Cloud Integrations & AI Hub (Composio)'
+                  : 'مركز التكاملات السحابية والذكاء الاصطناعي (Composio)'}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isEn
-                  ? 'Connect your personal Drive, Sheets, Gmail, and Calendar, enable automation tools, and run natural-language queries'
-                  : 'ربط حساباتك الشخصية (Drive, Sheets, Gmail, Calendar)، تفعيل أدوات الأتمتة، والاستعلام باللغة الطبيعية'}
+                  ? 'Connect supported apps, enable automation tools, and run natural-language queries'
+                  : 'ربط التطبيقات المتاحة وتفعيل أدوات الأتمتة والاستعلام باللغة الطبيعية'}
               </p>
             </div>
           </div>
@@ -755,18 +454,13 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="shrink-0 flex flex-wrap items-center gap-1.5 px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40">
+        <div className="shrink-0 grid grid-cols-2 gap-1.5 px-3 py-2.5 sm:flex sm:flex-wrap sm:px-5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40">
           {(
             [
               {
                 id: 'nl_query',
                 label: isEn ? 'AI Assistant (Natural Language)' : 'المساعد الذكي (لغة طبيعية)',
                 icon: Sparkles,
-              },
-              {
-                id: 'my_google',
-                label: isEn ? 'My Google Account' : 'حسابي الشخصي في Google',
-                icon: UserCheck,
               },
               {
                 id: 'tools',
@@ -792,7 +486,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 type="button"
                 data-testid={`composio-tab-${tab.id}`}
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-colors ${
+                className={`inline-flex min-w-0 w-full sm:w-auto items-center justify-start sm:justify-center gap-1.5 rounded-lg px-2.5 sm:px-3.5 py-2 min-h-[40px] text-[11px] sm:text-xs leading-snug text-start transition-colors ${
                   active
                     ? 'bg-[#1E3A5F] text-white shadow-xs'
                     : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -806,7 +500,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-5 space-y-4 sm:space-y-5">
           {/* Action Feedback */}
           {feedback && (
             <div
@@ -825,7 +519,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 ) : (
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                 )}
-                <span>{feedback.message}</span>
+                <span dir="auto">{feedback.message}</span>
               </div>
               <div className="flex items-center gap-2">
                 {feedback.resultUrl && (
@@ -854,33 +548,6 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
             </div>
           )}
 
-          {!googleUser && (
-            <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2 text-amber-900 dark:text-amber-200">
-              <span>
-                {isEn
-                  ? 'To run AI queries or link cloud tools securely via server, sign in with your Google account first.'
-                  : 'لتنفيذ المساعد الذكي أو ربط الأدوات السحابية عبر الخادم بشكل محمي، يرجى توثيق جلستك أولاً بتسجيل الدخول بحساب Google.'}
-              </span>
-              <button
-                type="button"
-                disabled={googleAuthBusy}
-                onClick={() => void handleGoogleSignIn()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] hover:bg-[#162D4A] px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50"
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                <span>
-                  {googleAuthBusy
-                    ? isEn
-                      ? 'Authenticating...'
-                      : 'جاري التوثيق...'
-                    : isEn
-                    ? 'Sign in with Google'
-                    : 'تسجيل الدخول بحساب Google'}
-                </span>
-              </button>
-            </div>
-          )}
-
           {/* TAB 1: Natural Language AI Query */}
           {activeTab === 'nl_query' && (
             <div className="space-y-4" data-testid="composio-nl-panel">
@@ -906,6 +573,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                       type="text"
                       data-testid="composio-nl-input"
                       value={nlQuery}
+                      dir="auto"
                       onChange={(e) => setNlQuery(e.target.value)}
                       placeholder={
                         isEn
@@ -998,7 +666,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                   )}
 
                   {nlResult.answer && (
-                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 p-3.5 text-xs text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-line">
+                    <div dir="auto" className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 p-3.5 text-xs text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-line">
                       {nlResult.answer}
                     </div>
                   )}
@@ -1032,382 +700,6 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: Personal 1P Google Workspace OAuth */}
-          {activeTab === 'my_google' && (
-            <div className="space-y-4" data-testid="composio-my-google-panel">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>
-                      {isEn
-                        ? 'Link Your Personal Google Account'
-                        : 'ربط حساب Google الشخصي الخاص بالمستخدم'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300">
-                    {isEn ? (
-                      <>
-                        Sign in with your own Google account to save summaries to{' '}
-                        <strong>Google Drive</strong>, export to <strong>Google Sheets</strong>,
-                        send emails via <strong>Gmail</strong>, and schedule{' '}
-                        <strong>Google Calendar</strong> events directly under your account.
-                      </>
-                    ) : (
-                      <>
-                        سجّل بحسابك الشخصي في Google لحفظ التقارير على{' '}
-                        <strong>Google Drive</strong> وتصديرها إلى <strong>Google Sheets</strong>{' '}
-                        وإرسالها عبر <strong>Gmail</strong> وجدولة مواعيد في{' '}
-                        <strong>Google Calendar</strong> باستخدام حسابك أنت فقط.
-                      </>
-                    )}
-                  </p>
-                </div>
-
-                {googleUser && googleToken ? (
-                  <div className="flex items-center gap-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 px-3.5 py-2">
-                    <div className="text-start">
-                      <div className="text-xs font-bold text-slate-900 dark:text-white">
-                        {googleUser.displayName || (isEn ? 'Google Account Connected' : 'حساب Google متصل')}
-                      </div>
-                      <div dir="ltr" className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        {googleUser.email}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="google-workspace-signout-btn"
-                      onClick={() => void handleGoogleSignOut()}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-800 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>{isEn ? 'Sign Out' : 'خروج'}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="google-workspace-signin-btn"
-                    disabled={googleAuthBusy}
-                    onClick={() => void handleGoogleSignIn()}
-                    className="inline-flex items-center gap-2.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 shadow-xs hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-                      <path
-                        fill="#EA4335"
-                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                      />
-                      <path
-                        fill="#4285F4"
-                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12.24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                      />
-                    </svg>
-                    <span>
-                      {googleAuthBusy
-                        ? isEn
-                          ? 'Connecting...'
-                          : 'جاري الربط...'
-                        : isEn
-                        ? 'Sign in with Google'
-                        : 'Sign in with Google — ربط حسابي'}
-                    </span>
-                  </button>
-                )}
-              </div>
-
-              {/* Explicit Confirmation Dialog for Workspace Mutations */}
-              {pendingConfirm && (
-                <div
-                  data-testid="google-workspace-confirm-dialog"
-                  className="rounded-xl border-2 border-[#1E3A5F] dark:border-sky-500 bg-sky-50/90 dark:bg-sky-950/60 p-4 space-y-3 shadow-md"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="text-sm font-bold text-[#1E3A5F] dark:text-sky-200">
-                        {isEn
-                          ? `Confirm Action on Your Account: ${pendingConfirm.title}`
-                          : `تأكيد الإجراء على حسابك: ${pendingConfirm.title}`}
-                      </div>
-                      <p className="text-xs text-slate-700 dark:text-slate-300">
-                        {pendingConfirm.description}
-                      </p>
-                      <div className="rounded-lg bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 px-3 py-2 text-[11px] text-slate-700 dark:text-slate-200">
-                        {pendingConfirm.payloadPreview}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      disabled={workspaceActionBusy}
-                      onClick={() => setPendingConfirm(null)}
-                      className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100"
-                    >
-                      {isEn ? 'Cancel' : 'إلغاء'}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="google-workspace-confirm-proceed-btn"
-                      disabled={workspaceActionBusy}
-                      onClick={() => void handleConfirmWorkspaceAction()}
-                      className="rounded-lg bg-emerald-700 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
-                    >
-                      {workspaceActionBusy
-                        ? isEn
-                          ? 'Executing...'
-                          : 'جاري التنفيذ...'
-                        : isEn
-                        ? 'Confirm & Execute'
-                        : 'تأكيد وتنفيذ الآن'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {/* 1. Google Drive Upload */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
-                    <HardDrive className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" />
-                    <span>
-                      {isEn
-                        ? 'Save Summary Copy to Personal Google Drive'
-                        : 'حفظ نسخة البلاغات على Google Drive الشخصي'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    {isEn
-                      ? `Uploads a report summary file (${reports.length} reports) directly to your Google Drive.`
-                      : `يرفع ملف ملخص البلاغات (${reports.length} بلاغ) مباشرة إلى حساب Drive الخاص بك.`}
-                  </p>
-                  <button
-                    type="button"
-                    disabled={!googleToken || workspaceActionBusy}
-                    onClick={() => {
-                      const filename = `Balaghat_Summary_${new Date().toISOString().slice(0, 10)}.txt`;
-                      void requestWorkspaceConfirm({
-                        actionType: 'drive_upload',
-                        title: isEn ? 'Upload file to Google Drive' : 'رفع ملف إلى Google Drive',
-                        description: isEn
-                          ? `A new file will be created in your account (${googleUser?.email || 'Google Drive'}).`
-                          : `سيتم إنشاء ملف جديد في حسابك (${googleUser?.email || 'Google Drive'}).`,
-                        payloadPreview: isEn
-                          ? `File: ${filename} · Reports: ${reports.length}`
-                          : `اسم الملف: ${filename} · عدد البلاغات: ${reports.length}`,
-                        execute: async (token) => {
-                          const uploaded = await uploadReportSummaryToUserDrive(token, {
-                            filename,
-                            content: `${previewSummary.subject}\n\n${previewSummary.summaryText}`,
-                          });
-                          const msg = isEn
-                            ? `File (${uploaded.name}) saved to your Google Drive successfully.`
-                            : `تم حفظ الملف (${uploaded.name}) على Google Drive الخاص بك بنجاح.`;
-                          setFeedback({
-                            type: 'success',
-                            message: msg,
-                            resultUrl: uploaded.webViewLink,
-                          });
-                          onNotify?.('success', msg);
-                        },
-                      });
-                    }}
-                    className="w-full rounded-lg bg-[#1E3A5F] px-3 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
-                  >
-                    {isEn ? 'Save Summary to My Drive' : 'حفظ الملخص في حسابي على Drive'}
-                  </button>
-                </div>
-
-                {/* 2. Google Sheets Export */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
-                    <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>
-                      {isEn
-                        ? 'Create Spreadsheet in Personal Google Sheets'
-                        : 'إنشاء جدول بيانات في Google Sheets الشخصي'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    {isEn
-                      ? 'Creates a new Google Sheet in your account containing all field reports and delay statuses.'
-                      : 'ينشئ جدول Google Sheets جديد في حسابك يحتوي على جميع البلاغات وحالة التأخير.'}
-                  </p>
-                  <button
-                    type="button"
-                    disabled={!googleToken || workspaceActionBusy}
-                    onClick={() => {
-                      const title = isEn
-                        ? `Field Reports Log — ${new Date().toISOString().slice(0, 10)}`
-                        : `سجل البلاغات الميدانية — ${new Date().toISOString().slice(0, 10)}`;
-                      void requestWorkspaceConfirm({
-                        actionType: 'sheets_export',
-                        title: isEn ? 'Export to Google Sheets' : 'تصدير إلى Google Sheets',
-                        description: isEn
-                          ? `A new spreadsheet will be created in your account (${googleUser?.email || 'Google Sheets'}).`
-                          : `سيتم إنشاء جدول جديد في حسابك (${googleUser?.email || 'Google Sheets'}).`,
-                        payloadPreview: isEn
-                          ? `Sheet Title: ${title} · Rows: ${reports.length}`
-                          : `عنوان الجدول: ${title} · عدد الصفوف: ${reports.length}`,
-                        execute: async (token) => {
-                          const exported = await exportReportsToUserSheet(token, {
-                            title,
-                            reports,
-                            thresholdMinutes,
-                          });
-                          const msg = isEn
-                            ? `Exported ${exported.rowsWritten} report(s) to your Google Sheets.`
-                            : `تم تصدير ${exported.rowsWritten} بلاغ إلى Google Sheets الخاص بك بنجاح.`;
-                          setFeedback({
-                            type: 'success',
-                            message: msg,
-                            resultUrl: exported.spreadsheetUrl,
-                          });
-                          onNotify?.('success', msg);
-                        },
-                      });
-                    }}
-                    className="w-full rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                  >
-                    {isEn ? 'Export Reports to Google Sheets' : 'تصدير البلاغات إلى Google Sheets'}
-                  </button>
-                </div>
-
-                {/* 3. Gmail Send */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
-                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
-                    <Mail className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                    <span>
-                      {isEn
-                        ? 'Send Summary via Personal Gmail'
-                        : 'إرسال ملخص عبر بريدك الشخصي (Gmail)'}
-                    </span>
-                  </div>
-                  <input
-                    type="email"
-                    dir="ltr"
-                    value={wsEmailTo}
-                    onChange={(e) => setWsEmailTo(e.target.value)}
-                    placeholder="recipient@example.com"
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100"
-                  />
-                  <button
-                    type="button"
-                    disabled={!googleToken || !wsEmailTo.includes('@') || workspaceActionBusy}
-                    onClick={() => {
-                      void requestWorkspaceConfirm({
-                        actionType: 'gmail_send',
-                        title: isEn ? 'Send Email via Gmail' : 'إرسال بريد عبر Gmail',
-                        description: isEn
-                          ? `An email will be sent from your account (${googleUser?.email || 'Gmail'}) to the recipient.`
-                          : `سيتم إرسال رسالة من حسابك (${googleUser?.email || 'Gmail'}) إلى المستلم المحدد.`,
-                        payloadPreview: isEn
-                          ? `To: ${wsEmailTo.trim()} · Subject: ${previewSummary.subject}`
-                          : `إلى: ${wsEmailTo.trim()} · الموضوع: ${previewSummary.subject}`,
-                        execute: async (token) => {
-                          await sendSummaryViaUserGmail(token, {
-                            to: wsEmailTo.trim(),
-                            subject: previewSummary.subject,
-                            body: previewSummary.summaryText,
-                          });
-                          const msg = isEn
-                            ? `Summary sent via Gmail to (${wsEmailTo.trim()}) successfully.`
-                            : `تم إرسال ملخص البلاغات عبر Gmail إلى (${wsEmailTo.trim()}) بنجاح.`;
-                          setFeedback({ type: 'success', message: msg });
-                          onNotify?.('success', msg);
-                        },
-                      });
-                    }}
-                    className="w-full rounded-lg bg-[#1E3A5F] px-3 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
-                  >
-                    {isEn ? 'Send Summary via Gmail' : 'إرسال الملخص عبر Gmail'}
-                  </button>
-                </div>
-
-                {/* 4. Google Calendar Follow-up Event */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
-                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
-                    <Calendar className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                    <span>
-                      {isEn
-                        ? 'Schedule Follow-up in Google Calendar'
-                        : 'جدولة متابعة في Google Calendar الشخصي'}
-                    </span>
-                  </div>
-                  <input
-                    type="text"
-                    value={wsCalendarTitle}
-                    onChange={(e) => setWsCalendarTitle(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                  />
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="date"
-                      dir="ltr"
-                      value={wsCalendarDate}
-                      onChange={(e) => setWsCalendarDate(e.target.value)}
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100"
-                    />
-                    <input
-                      type="time"
-                      dir="ltr"
-                      value={wsCalendarTime}
-                      onChange={(e) => setWsCalendarTime(e.target.value)}
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!googleToken || !wsCalendarTitle.trim() || workspaceActionBusy}
-                    onClick={() => {
-                      const startDate = new Date(`${wsCalendarDate}T${wsCalendarTime}:00`);
-                      const endDate = new Date(startDate.getTime() + 30 * 60 * 1000);
-                      void requestWorkspaceConfirm({
-                        actionType: 'calendar_event',
-                        title: isEn
-                          ? 'Add Event to Google Calendar'
-                          : 'إضافة موعد في Google Calendar',
-                        description: isEn
-                          ? `A new event will be added to your calendar (${googleUser?.email || 'Google Calendar'}).`
-                          : `سيتم إضافة حدث جديد في تقويم حسابك (${googleUser?.email || 'Google Calendar'}).`,
-                        payloadPreview: isEn
-                          ? `Title: ${wsCalendarTitle.trim()} · Date: ${wsCalendarDate} (${wsCalendarTime})`
-                          : `العنوان: ${wsCalendarTitle.trim()} · التاريخ: ${wsCalendarDate} (${wsCalendarTime})`,
-                        execute: async (token) => {
-                          const ev = await createFollowupCalendarEvent(token, {
-                            summary: wsCalendarTitle.trim(),
-                            description: previewSummary.summaryText,
-                            startIso: startDate.toISOString(),
-                            endIso: endDate.toISOString(),
-                          });
-                          const msg = isEn
-                            ? 'Follow-up event scheduled on your Google Calendar successfully.'
-                            : 'تمت جدولة موعد المتابعة في تقويم Google الخاص بك بنجاح.';
-                          setFeedback({
-                            type: 'success',
-                            message: msg,
-                            resultUrl: ev.htmlLink,
-                          });
-                          onNotify?.('success', msg);
-                        },
-                      });
-                    }}
-                    className="w-full rounded-lg bg-[#1E3A5F] px-3 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
-                  >
-                    {isEn ? 'Add Follow-up Event to Calendar' : 'إضافة موعد متابعة في التقويم'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* TAB 3: Composio AI Tools Browser & Activator */}
           {activeTab === 'tools' && (
             <div className="space-y-4" data-testid="composio-tools-browser-panel">
@@ -1422,11 +714,12 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     type="text"
                     data-testid="composio-tools-search-input"
                     value={toolSearch}
+                    dir="auto"
                     onChange={(e) => setToolSearch(e.target.value)}
                     placeholder={
                       isEn
-                        ? 'Search tools (email, calendar, Gmail, Drive...)'
-                        : 'ابحث عن أداة (بريد، تقويم، Gmail، Calendar، Drive...)'
+                        ? 'Search supported tools (Slack, Notion, GitHub...)'
+                        : 'ابحث عن الأدوات المتاحة (Slack، Notion، GitHub...)'
                     }
                     className={`w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 ${
                       isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
@@ -1456,6 +749,15 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 <div className="text-center py-8 text-xs text-slate-500">
                   {isEn ? 'Loading available Composio tools...' : 'جاري تحميل أدوات Composio المتاحة...'}
                 </div>
+              ) : filteredTools.length === 0 ? (
+                <div
+                  data-testid="composio-no-allowlisted-tools"
+                  className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400"
+                >
+                  {isEn
+                    ? 'No Composio tools are enabled by the server allowlist.'
+                    : 'لا توجد أدوات Composio مفعّلة في قائمة السماح على الخادم.'}
+                </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {filteredTools.map((tool) => {
@@ -1477,8 +779,8 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                         <div className="space-y-1.5">
                           <div className="flex items-start justify-between gap-2">
                             <div>
-                              <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                                {isEn ? tool.name : tool.nameAr}
+                      <div dir="auto" className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {isEn ? tool.name : tool.nameAr}
                               </div>
                               <div
                                 dir="ltr"
@@ -1499,8 +801,8 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                                 : `${tool.toolkitSlug} ${isEn ? 'Not Linked' : 'غير مربوط'}`}
                             </span>
                           </div>
-                          <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                            {isEn ? tool.description : tool.descriptionAr}
+                          <p dir="auto" className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                            {isEn ? tool.description : tool.descriptionAr || tool.description}
                           </p>
                         </div>
 
@@ -1544,89 +846,6 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 </div>
               )}
 
-              {/* Advanced Direct Tool Execution */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setShowAdvanced((prev) => !prev)}
-                  className="w-full flex items-center justify-between px-4 py-3 text-xs font-bold text-slate-800 dark:text-slate-200 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Terminal className="w-4 h-4 text-slate-600 dark:text-slate-400" />
-                    <span>
-                      {isEn
-                        ? 'Direct Composio Tool Execution (Developers)'
-                        : 'تنفيذ أداة Composio مباشرة (للمطورين)'}
-                    </span>
-                  </span>
-                  {showAdvanced ? (
-                    <ChevronUp className="w-4 h-4" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4" />
-                  )}
-                </button>
-
-                {showAdvanced && (
-                  <div className="p-4 space-y-3 border-t border-slate-200 dark:border-slate-800">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          {isEn ? 'Tool Slug:' : 'معرّف الأداة (Tool Slug):'}
-                        </label>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          value={toolSlugInput}
-                          onChange={(e) => setToolSlugInput(e.target.value)}
-                          placeholder="GMAIL_FETCH_EMAILS"
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-                      <div className="flex items-end">
-                        <button
-                          type="button"
-                          disabled={!status?.configured || executingTool}
-                          onClick={() => void handleExecuteCustomTool()}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
-                        >
-                          <Terminal className="w-3.5 h-3.5" />
-                          <span>
-                            {executingTool
-                              ? isEn
-                                ? 'Executing...'
-                                : 'جاري التنفيذ...'
-                              : isEn
-                              ? 'Execute Tool'
-                              : 'تنفيذ الأداة'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        {isEn ? 'JSON Arguments:' : 'معاملات التنفيذ (JSON Arguments):'}
-                      </label>
-                      <textarea
-                        rows={3}
-                        dir="ltr"
-                        value={toolArgsInput}
-                        onChange={(e) => setToolArgsInput(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-
-                    {toolOutput && (
-                      <pre
-                        dir="ltr"
-                        className="rounded-lg bg-slate-950 text-emerald-300 p-3 text-[11px] font-mono overflow-x-auto max-h-56"
-                      >
-                        {toolOutput}
-                      </pre>
-                    )}
-                  </div>
-                )}
-              </div>
             </div>
           )}
 
@@ -1713,15 +932,11 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                   <p className="leading-relaxed opacity-90">
                     {isEn ? (
                       <>
-                        Meanwhile, you can use the <strong>My Google Account</strong> tab to
-                        connect Google Drive, Sheets, Gmail, and Calendar directly without an
-                        external API key.
+                        Google account features are temporarily hidden while account linking is being reviewed.
                       </>
                     ) : (
                       <>
-                        ويمكنك الآن استخدام تبويب <strong>«حسابي الشخصي في Google»</strong> لربط
-                        Google Drive وSheets وGmail وCalendar مباشرة بحسابك الشخصي دون الحاجة
-                        لمفتاح خارجي.
+                        أُخفيت ميزات حساب Google مؤقتًا إلى حين مراجعة مسار ربط الحساب.
                       </>
                     )}
                   </p>
@@ -1772,8 +987,8 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                       <div className="space-y-1.5">
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                              {isEn ? toolkit.name : toolkit.nameAr}
+                            <div dir="auto" className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                              {isEn ? toolkit.name : toolkit.nameAr || toolkit.name}
                             </div>
                             <div
                               dir="ltr"
@@ -1798,8 +1013,10 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                               : 'غير مربوط'}
                           </span>
                         </div>
-                        <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                          {isEn ? toolkit.name : toolkit.descriptionAr}
+                        <p dir="auto" className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                          {isEn
+                            ? `Connect your ${toolkit.name} account.`
+                            : toolkit.descriptionAr || `اربط حساب ${toolkit.nameAr || toolkit.name}.`}
                         </p>
                         {toolkit.connectedAccountId && (
                           <div
@@ -1856,152 +1073,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 })}
               </div>
 
-              {/* Quick Report Summary Sync */}
-              <form
-                onSubmit={handleSendSync}
-                data-testid="composio-quick-sync-form"
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
-                    <Send className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" />
-                    <span>
-                      {isEn
-                        ? 'Send Reports Summary via Linked Composio App'
-                        : 'إرسال ملخص البلاغات عبر تطبيق Composio مربوط'}
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {isEn ? 'Included reports:' : 'عدد البلاغات المشمولة:'}{' '}
-                    <strong className="font-mono-num text-slate-800 dark:text-slate-200">
-                      {reports.length}
-                    </strong>
-                  </span>
-                </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {isEn ? 'Target App:' : 'التطبيق المستهدف:'}
-                    </label>
-                    <select
-                      value={syncToolkit}
-                      onChange={(e) => setSyncToolkit(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                    >
-                      {(connectedQuickToolkits.length > 0
-                        ? connectedQuickToolkits
-                        : QUICK_SYNC_TOOLKITS.map((slug) => ({
-                            slug,
-                            name: slug.toUpperCase(),
-                            connected: false,
-                          }))
-                      ).map((item) => (
-                        <option key={item.slug} value={item.slug}>
-                          {item.name}{' '}
-                          {item.connected
-                            ? isEn
-                              ? '(Connected)'
-                              : '(متصل)'
-                            : isEn
-                            ? '(Not Linked)'
-                            : '(غير مربوط)'}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {syncToolkit === 'gmail'
-                        ? isEn
-                          ? 'Recipient Email:'
-                          : 'البريد المستلم:'
-                        : syncToolkit === 'slack'
-                        ? isEn
-                          ? 'Slack Channel:'
-                          : 'قناة Slack:'
-                        : syncToolkit === 'googledrive'
-                        ? isEn
-                          ? 'Drive File Name (Optional):'
-                          : 'اسم الملف على Drive (اختياري):'
-                        : isEn
-                        ? 'Target (Optional):'
-                        : 'الهدف (اختياري):'}
-                    </label>
-                    <input
-                      type="text"
-                      dir="ltr"
-                      value={syncTarget}
-                      onChange={(e) => setSyncTarget(e.target.value)}
-                      placeholder={
-                        syncToolkit === 'gmail'
-                          ? 'supervisor@company.com'
-                          : syncToolkit === 'slack'
-                          ? '#field-alerts'
-                          : syncToolkit === 'googledrive'
-                          ? 'Balaghat_Summary.txt'
-                          : ''
-                      }
-                      disabled={syncToolkit === 'github'}
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 disabled:opacity-50"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {isEn ? 'Report Subject:' : 'عنوان التقرير:'}
-                    </label>
-                    <input
-                      type="text"
-                      value={syncSubject}
-                      onChange={(e) => setSyncSubject(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {isEn ? 'Summary Preview:' : 'معاينة نص الملخص:'}
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={syncBody}
-                    onChange={(e) => setSyncBody(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 leading-relaxed"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {selectedSyncItem?.connected
-                      ? isEn
-                        ? `Account linked and ready (${selectedSyncItem.name}).`
-                        : `الحساب مربوط وجاهز (${selectedSyncItem.name}).`
-                      : isEn
-                      ? `Notice: Please connect (${syncToolkit}) first before sending.`
-                      : `تنبيه: يرجى ربط (${syncToolkit}) أولاً قبل الإرسال الفعلي.`}
-                  </span>
-                  <button
-                    type="submit"
-                    data-testid="composio-sync-submit-btn"
-                    disabled={!status?.configured || !selectedSyncItem?.connected || syncing}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>
-                      {syncing
-                        ? isEn
-                          ? 'Sending...'
-                          : 'جاري الإرسال...'
-                        : isEn
-                        ? 'Send Summary Now'
-                        : 'إرسال الملخص الآن'}
-                    </span>
-                  </button>
-                </div>
-              </form>
             </div>
           )}
         </div>

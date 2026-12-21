@@ -17,7 +17,12 @@ pub struct BatchDelaySummary {
 /// Calculates signed positive delay in minutes between two HH:MM timestamps,
 /// automatically supporting overnight shifts past midnight (+1440m).
 #[inline]
-pub fn calculate_duration_minutes(start_hour: u32, start_minute: u32, end_hour: u32, end_minute: u32) -> i32 {
+pub fn calculate_duration_minutes(
+    start_hour: u32,
+    start_minute: u32,
+    end_hour: u32,
+    end_minute: u32,
+) -> i32 {
     if start_hour > 23 || end_hour > 23 || start_minute > 59 || end_minute > 59 {
         return -1;
     }

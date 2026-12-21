@@ -1,5 +1,9 @@
 import { FunctionDeclaration, GoogleGenAI, Type } from '@google/genai';
-import type { ComposioExecuteResponse } from './composioClient.js';
+import {
+  CURATED_COMPOSIO_TOOLS,
+  resolveTrustedComposioAiToolSlugs,
+  type ComposioExecuteResponse,
+} from './composioClient.js';
 
 export interface CompactFieldReportInput {
   id?: string;
@@ -19,7 +23,7 @@ export interface NaturalLanguageQueryInput {
   userId?: string;
   selectedMonth?: string;
   thresholdMinutes?: number;
-  enabledToolSlugs?: string[];
+  trustedEnabledToolSlugs?: string[];
   reports?: CompactFieldReportInput[];
 }
 
@@ -66,7 +70,26 @@ export interface ComposioExecutor {
     argumentsPayload?: Record<string, unknown>;
   }) => Promise<ComposioExecuteResponse>;
 }
-
+interface AgentGenerateContentRequest {
+  model: string;
+  contents: Array<Record<string, unknown>>;
+  config: {
+    systemInstruction: string;
+    tools: Array<{ functionDeclarations: FunctionDeclaration[] }>;
+  };
+}
+interface AgentGenerateContentResponse {
+  functionCalls?: Array<{
+    id?: string;
+    name?: string;
+    args?: Record<string, unknown>;
+  }>;
+  candidates?: Array<{ content?: Record<string, unknown> }>;
+  text?: string;
+}
+type AgentGenerateContent = (
+  request: AgentGenerateContentRequest
+) => Promise<AgentGenerateContentResponse>;
 const DEFAULT_MODEL = 'gemini-4-hydrogen';
 
 export function computeFilteredReportStats(
@@ -158,6 +181,7 @@ export function computeFilteredReportStats(
 export function createComposioAiAgent(deps: {
   composioClient: ComposioExecutor;
   getGeminiKey?: () => string;
+  generateContent?: AgentGenerateContent;
 }) {
   const getGeminiKey =
     deps.getGeminiKey ?? (() => (process.env.GEMINI_API_KEY || '').trim());
@@ -196,13 +220,13 @@ export function createComposioAiAgent(deps: {
   const executeComposioDeclaration: FunctionDeclaration = {
     name: 'execute_composio_automation_tool',
     description:
-      'Execute an external Composio integration tool (such as GMAIL_SEND_EMAIL, GOOGLECALENDAR_CREATE_EVENT, GOOGLEDRIVE_CREATE_FILE_FROM_TEXT, SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL) when the user explicitly requests sending, saving, or scheduling externally.',
+      'Execute an available non-Google Composio integration tool (such as SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL, NOTION_CREATE_NOTION_PAGE, or GITHUB_GET_THE_AUTHENTICATED_USER) when the user explicitly requests an external action.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         toolSlug: {
           type: Type.STRING,
-          description: 'Exact uppercase Composio tool slug, e.g. GMAIL_SEND_EMAIL or GOOGLECALENDAR_CREATE_EVENT',
+          description: 'Exact uppercase Composio tool slug from the enabled non-Google integrations',
         },
         argumentsJson: {
           type: Type.STRING,
@@ -241,18 +265,34 @@ export function createComposioAiAgent(deps: {
     const reports = Array.isArray(input.reports) ? input.reports.slice(0, 500) : [];
     const thresholdMinutes = Math.max(1, Number(input.thresholdMinutes) || 15);
     const defaultMonth = String(input.selectedMonth || '').trim();
-    const enabledTools = Array.isArray(input.enabledToolSlugs)
-      ? input.enabledToolSlugs
-      : [];
-
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
+    const enabledTools = resolveTrustedComposioAiToolSlugs(
+      input.trustedEnabledToolSlugs,
+      input.trustedEnabledToolSlugs
+    );
+    const enabledToolSet = new Set(
+      enabledTools
+        .map((slug) => String(slug || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    const ai = deps.generateContent
+      ? undefined
+      : new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        });
+    const generateContent: AgentGenerateContent =
+      deps.generateContent ??
+      (async (request) => {
+        const response = await ai!.models.generateContent({
+          ...request,
+          contents: request.contents as never,
+        });
+        return response as unknown as AgentGenerateContentResponse;
+      });
 
     const systemInstruction = `أنت مساعد ذكي لنظام المتابعة الميدانية المتصل بمنصة Composio.
 - الشهر المحدد حالياً في الواجهة: "${defaultMonth || 'غير محدد'}".
@@ -270,9 +310,9 @@ export function createComposioAiAgent(deps: {
 
     try {
       for (let round = 0; round < 4; round += 1) {
-        const response = await ai.models.generateContent({
+        const response = await generateContent({
           model: DEFAULT_MODEL,
-          contents: contents as never,
+          contents,
           config: {
             systemInstruction,
             tools: [
@@ -344,6 +384,26 @@ export function createComposioAiAgent(deps: {
             });
           } else if (callName === 'execute_composio_automation_tool') {
             const toolSlug = String(args.toolSlug || '').trim().toUpperCase();
+            if (!enabledToolSet.has(toolSlug)) {
+              const rejection = {
+                ok: false,
+                errorCode: 'TOOL_NOT_ENABLED',
+                error: `تم رفض تنفيذ الأداة ${toolSlug || '(فارغ)'} لأنها غير مفعّلة لهذا المستخدم.`,
+              };
+              executedTools.push({
+                toolName: toolSlug || 'execute_composio_automation_tool',
+                ok: false,
+                details: rejection.error,
+              });
+              responseParts.push({
+                functionResponse: {
+                  id: call.id,
+                  name: callName,
+                  response: rejection,
+                },
+              });
+              continue;
+            }
             let parsedPayload: Record<string, unknown> = {};
             try {
               const rawJson = String(args.argumentsJson || '{}');

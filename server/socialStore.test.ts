@@ -115,13 +115,64 @@ test('chat messages enforce runtime profanity filter and support owner update/de
     assert.equal(goodEdit.message?.text, 'رسالة عمل محدّثة');
 
     assert.equal(store.deleteChatMessage(msg.id), true);
-    assert.equal(store.listAllChatMessages().length, 0);
+    assert.equal(store.listAllChatMessages().length, 1);
+    assert.equal(store.listAllChatMessages()[0].hiddenForEveryoneAt !== undefined, true);
+    assert.equal(store.listAllChatMessages()[0].text, 'رسالة عمل محدّثة');
   } finally {
     setScopedProfanityRules({
       posts: { enabled: true, blockedWords: previousRules.blockedWords, allowedWords: previousRules.allowedWords },
       chat: { enabled: true, blockedWords: previousRules.blockedWords, allowedWords: previousRules.allowedWords },
     });
   }
+});
+
+test('group access, per-user hides, global hides, owner recovery, and restart persistence', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wfm-social-groups-'));
+  const files = {
+    profilesFilePath: path.join(dir, 'social-profiles.json'),
+    postsFilePath: path.join(dir, 'social-posts.json'),
+    chatsFilePath: path.join(dir, 'social-chats.json'),
+    commentsFilePath: path.join(dir, 'social-comments.json'),
+  };
+  const store = createSocialStore(files);
+  store.upsertProfile({ callerKey: 'usr_a', deviceId: 'dev_a', operatorName: 'أحمد' });
+  store.upsertProfile({ callerKey: 'usr_b', deviceId: 'dev_b', operatorName: 'سارة' });
+  const group = store.createGroup({ callerKey: 'usr_a', title: 'فريق البلاغات', memberKeys: ['usr_b'] });
+
+  assert.equal(store.listThreadsForCaller('usr_a').some((thread) => thread.groupId === group.id), true);
+  assert.equal(store.listThreadsForCaller('usr_b').some((thread) => thread.groupId === group.id), true);
+  assert.equal(store.listThreadsForCaller('usr_outside').some((thread) => thread.groupId === group.id), false);
+  assert.equal(store.getGroupMessages({ callerKey: 'usr_outside', groupId: group.id }).status, 403);
+
+  const message = store.sendGroupMessage({
+    callerKey: 'usr_a', groupId: group.id, text: 'تحديث للمجموعة', clientTempId: 'group-send-1',
+  });
+  assert.equal(store.getGroupMessages({ callerKey: 'usr_b', groupId: group.id }).messages[0]?.id, message.id);
+  assert.equal(store.getGroupMessages({ callerKey: 'usr_outside', groupId: group.id }).messages.length, 0);
+
+  assert.equal(store.hideChatMessage({ messageId: message.id, callerKey: 'usr_b', scope: 'me' }).ok, true);
+  assert.equal(store.getGroupMessages({ callerKey: 'usr_b', groupId: group.id }).messages.length, 0);
+  assert.equal(store.getGroupMessages({ callerKey: 'usr_a', groupId: group.id }).messages.length, 1);
+  assert.deepEqual(store.listAllChatMessages()[0].hiddenForMeBy, ['usr_b']);
+  assert.equal(store.hideChatMessage({ messageId: message.id, callerKey: 'usr_b', scope: 'everyone' }).status, 403);
+
+  assert.equal(store.hideChatMessage({ messageId: message.id, callerKey: 'usr_a', scope: 'everyone' }).ok, true);
+  assert.equal(store.getGroupMessages({ callerKey: 'usr_a', groupId: group.id }).messages.length, 0);
+  assert.equal(store.getGroupMessages({ callerKey: 'usr_b', groupId: group.id }).messages.length, 0);
+  assert.ok(store.listGroupsForOwner()[0].participants.some((member) => member.name === 'سارة'));
+  assert.ok(store.listAllChatMessages()[0].hiddenForEveryoneAt);
+  assert.equal(store.restoreChatMessage(message.id).ok, true);
+  assert.equal(store.listAllChatMessages()[0].hiddenForEveryoneAt, undefined);
+  assert.deepEqual(store.listAllChatMessages()[0].hiddenForMeBy, []);
+
+  await store.flushPersistence();
+  const restarted = createSocialStore(files);
+  assert.equal(restarted.listThreadsForCaller('usr_b').some((thread) => thread.groupId === group.id), true);
+  assert.equal(restarted.getGroupMessages({ callerKey: 'usr_b', groupId: group.id }).messages[0]?.id, message.id);
+  assert.equal(restarted.listAllChatMessages()[0].text, 'تحديث للمجموعة');
 });
 
 test('createSocialStore enforces separate posts vs chat filter scopes and deduplicates offline post retries via clientTempId', () => {

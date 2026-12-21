@@ -46,21 +46,27 @@ export function analyzeGrayPixels(
   const contrast = Math.sqrt(varSum / n);
 
   // Laplacian variance over interior pixels (classic blur measure).
+  // Recompute each Laplacian for the variance pass instead of retaining one
+  // JS number per pixel; meter photos can be several million pixels wide.
   let lapSum = 0;
   let lapCount = 0;
-  const laps: number[] = [];
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
       const i = y * width + x;
       const lap = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - width] - gray[i + width];
-      laps.push(lap);
       lapSum += lap;
       lapCount++;
     }
   }
   const lapMean = lapCount ? lapSum / lapCount : 0;
   let lapVar = 0;
-  for (const lap of laps) lapVar += (lap - lapMean) ** 2;
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const i = y * width + x;
+      const lap = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - width] - gray[i + width];
+      lapVar += (lap - lapMean) ** 2;
+    }
+  }
   const sharpness = lapCount ? lapVar / lapCount : 0;
 
   return { brightness: mean, contrast, sharpness };

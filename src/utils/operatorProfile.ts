@@ -18,6 +18,7 @@ import {
   getUpdateChannelPreference,
   getEffectiveLocalPublishedTimestamp,
   pickNewestTimestamp,
+  selectLatestCompletePreviewRelease,
   saveInstalledPublishedTimestamp,
   saveUpdateChannelPreference,
   verifyVersionAgainstRemote,
@@ -251,6 +252,26 @@ export const PINNED_PORTABLE_EXE_DOWNLOAD_URL =
   'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Portable-x64.exe';
 export const PINNED_APK_DOWNLOAD_URL =
   'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Android.apk';
+export const PINNED_PREVIEW_EXE_DOWNLOAD_URL =
+  'https://github.com/yousfyousf/wfm/releases/download/preview-build/BalaghatTracker-Setup-x64.exe';
+export const PINNED_PREVIEW_PORTABLE_EXE_DOWNLOAD_URL =
+  'https://github.com/yousfyousf/wfm/releases/download/preview-build/BalaghatTracker-Portable-x64.exe';
+export const PINNED_PREVIEW_APK_DOWNLOAD_URL =
+  'https://github.com/yousfyousf/wfm/releases/download/preview-build/BalaghatTracker-Android.apk';
+
+export function getPinnedUpdateAssetUrls(channel: UpdateChannel = 'stable') {
+  return channel === 'preview'
+    ? {
+        exe: PINNED_PREVIEW_EXE_DOWNLOAD_URL,
+        portableExe: PINNED_PREVIEW_PORTABLE_EXE_DOWNLOAD_URL,
+        apk: PINNED_PREVIEW_APK_DOWNLOAD_URL,
+      }
+    : {
+        exe: PINNED_EXE_DOWNLOAD_URL,
+        portableExe: PINNED_PORTABLE_EXE_DOWNLOAD_URL,
+        apk: PINNED_APK_DOWNLOAD_URL,
+      };
+}
 
 export function pinnedAssetUrl(url: string | undefined, fallback: string): string {
   return url && /^https:\/\/github\.com\/yousfyousf\/wfm\//.test(url) ? url : fallback;
@@ -269,6 +290,10 @@ export function mergeUpdateCheckResults(
   fresh: AppUpdateCheckResult
 ): AppUpdateCheckResult {
   if (!known) return fresh;
+  // Results must not cross channels: a newer stable result or its assets must
+  // never replace a preview check after the user switches channels.
+  if ((known.channel || 'stable') !== (fresh.channel || 'stable')) return fresh;
+  const channelAssets = getPinnedUpdateAssetUrls(fresh.channel || 'stable');
   const knownLatest = extractSemverFromText(known.latestVersion);
   const freshLatest = extractSemverFromText(fresh.latestVersion);
   if (knownLatest && compareSemver(freshLatest || known.currentVersion, knownLatest) > 0) {
@@ -284,8 +309,8 @@ export function mergeUpdateCheckResults(
     return {
       ...known,
       ...fresh,
-      exeDownloadUrl: pinnedAssetUrl(fresh.exeDownloadUrl, pinnedAssetUrl(known.exeDownloadUrl, PINNED_EXE_DOWNLOAD_URL)),
-      apkDownloadUrl: pinnedAssetUrl(fresh.apkDownloadUrl, pinnedAssetUrl(known.apkDownloadUrl, PINNED_APK_DOWNLOAD_URL)),
+      exeDownloadUrl: pinnedAssetUrl(fresh.exeDownloadUrl, pinnedAssetUrl(known.exeDownloadUrl, channelAssets.exe)),
+      apkDownloadUrl: pinnedAssetUrl(fresh.apkDownloadUrl, pinnedAssetUrl(known.apkDownloadUrl, channelAssets.apk)),
       exeSizeBytes: fresh.exeSizeBytes ?? known.exeSizeBytes,
       apkSizeBytes: fresh.apkSizeBytes ?? known.apkSizeBytes,
       exeSha256: fresh.exeSha256 ?? known.exeSha256,
@@ -324,6 +349,22 @@ export function formatUpdateEta(etaSeconds: number | undefined | null, lang: 'ar
   return lang === 'en' ? `~${h}h ${m % 60}m left` : `متبقي ~${h} ساعة و${m % 60} دقيقة`;
 }
 
+export function formatUpdateCheckedAt(value: string | undefined | null, lang: 'ar' | 'en' = 'ar'): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const locale = lang === 'en' ? 'en-GB' : 'ar-SA-u-ca-gregory';
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      calendar: 'gregory',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(date);
+  } catch {
+    return date.toISOString();
+  }
+}
+
 /** Strip raw Markdown so release notes read cleanly in the update window. */
 export function cleanReleaseNotes(raw: string | undefined | null): string {
   if (!raw) return '';
@@ -351,8 +392,9 @@ export async function checkAppUpdates(
   options?: { forceGithub?: boolean; localPublishedDate?: string; ignoreSkippedVersion?: boolean; channel?: UpdateChannel }
 ): Promise<AppUpdateCheckResult> {
   const now = new Date();
-  const checkedAt = now.toLocaleString('ar-SA');
+  const checkedAt = now.toISOString();
   const channel = options?.channel || getUpdateChannelPreference();
+  const channelAssets = getPinnedUpdateAssetUrls(channel);
   // A skipped version only silences automatic/background checks. A manual
   // check (user pressed "check again") must offer the update again —
   // otherwise the window claims "up to date" while GitHub is newer and
@@ -374,11 +416,13 @@ export async function checkAppUpdates(
       releaseNotes: hasUpdate
         ? 'تحسينات في سرعة التثبيت، دعم ويندوز NSIS، ومزامنة إكسيل الفورية.'
         : 'أنت تستخدم أحدث إصدار متوفر.',
-      exeDownloadUrl: PINNED_EXE_DOWNLOAD_URL,
-      apkDownloadUrl: PINNED_APK_DOWNLOAD_URL,
+      exeDownloadUrl: channelAssets.exe,
+      apkDownloadUrl: channelAssets.apk,
       publishedDate: now.toISOString().slice(0, 10),
       checkedAt,
       source: 'mock',
+      channel,
+      isPrerelease: channel === 'preview',
     };
   }
 
@@ -418,6 +462,20 @@ export async function checkAppUpdates(
     // ignore local version.json fetch errors and check server update proxy
   }
 
+  const effectiveLocalPublishedDate = pickNewestTimestamp(
+    options?.localPublishedDate,
+    getEffectiveLocalPublishedTimestamp(
+      currentVersion,
+      localVersionMeta?.version
+        ? {
+            version: localVersionMeta.version,
+            publishedAt: localVersionMeta.publishedAt,
+            publishedDate: localVersionMeta.publishedDate,
+          }
+        : null
+    )
+  );
+
   // 2) Check updates via server proxy (/api/github-updates) using locked server repository
   let proxyNoUpdateResult: AppUpdateCheckResult | null = null;
   const isFileProtocol =
@@ -425,8 +483,8 @@ export async function checkAppUpdates(
   if (!isFileProtocol) {
     try {
       const qParams = new URLSearchParams({ currentVersion, channel });
-      if (localVersionMeta?.publishedDate) {
-        qParams.set('localPublishedDate', localVersionMeta.publishedDate);
+      if (effectiveLocalPublishedDate) {
+        qParams.set('localPublishedDate', effectiveLocalPublishedDate);
       }
 
       const proxyRes = await fetch(
@@ -460,7 +518,11 @@ export async function checkAppUpdates(
           isPrerelease?: boolean;
         };
 
-        if (gh && gh.status === 'ok') {
+        if (
+          gh &&
+          gh.status === 'ok' &&
+          (channel !== 'preview' || gh.channel === 'preview')
+        ) {
           const latestVersion = extractSemverFromText(gh.latestVersion) || gh.latestVersion || currentVersion;
           const cmp = compareSemver(currentVersion, latestVersion);
           const newerSemver = cmp > 0;
@@ -487,9 +549,9 @@ export async function checkAppUpdates(
               (hasUpdate ? `تحديث جديد متاح ${latestVersion}` : `أنت تستخدم أحدث إصدار (${latestVersion})`),
             releaseNotes:
               gh.releaseNotes || 'تم فحص التحديثات بنجاح.',
-            exeDownloadUrl: pinnedAssetUrl(gh.exeDownloadUrl, PINNED_EXE_DOWNLOAD_URL),
-            apkDownloadUrl: pinnedAssetUrl(gh.apkDownloadUrl, PINNED_APK_DOWNLOAD_URL),
-            portableExeDownloadUrl: pinnedAssetUrl(gh.portableExeDownloadUrl, PINNED_PORTABLE_EXE_DOWNLOAD_URL),
+            exeDownloadUrl: pinnedAssetUrl(gh.exeDownloadUrl, channelAssets.exe),
+            apkDownloadUrl: pinnedAssetUrl(gh.apkDownloadUrl, channelAssets.apk),
+            portableExeDownloadUrl: pinnedAssetUrl(gh.portableExeDownloadUrl, channelAssets.portableExe),
             ...(typeof gh.portableExeSizeBytes === 'number' ? { portableExeSizeBytes: gh.portableExeSizeBytes } : {}),
             ...(parseGitHubAssetDigest(gh.portableExeSha256 ? `sha256:${gh.portableExeSha256}` : undefined) ? { portableExeSha256: parseGitHubAssetDigest(`sha256:${gh.portableExeSha256}`) } : {}),
             ...(typeof gh.exeSizeBytes === 'number' ? { exeSizeBytes: gh.exeSizeBytes } : {}),
@@ -499,7 +561,7 @@ export async function checkAppUpdates(
             ...(parseGitHubAssetDigest(gh.exeSha256 ? `sha256:${gh.exeSha256}` : undefined) ? { exeSha256: parseGitHubAssetDigest(`sha256:${gh.exeSha256}`) } : {}),
             ...(parseGitHubAssetDigest(gh.apkSha256 ? `sha256:${gh.apkSha256}` : undefined) ? { apkSha256: parseGitHubAssetDigest(`sha256:${gh.apkSha256}`) } : {}),
             publishedDate: gh.publishedDate || now.toISOString().slice(0, 10),
-            localPublishedDate: localVersionMeta?.publishedDate,
+            localPublishedDate: effectiveLocalPublishedDate || undefined,
             dateComparison: gh.dateComparison,
             checkedAt,
             source: 'github',
@@ -517,7 +579,11 @@ export async function checkAppUpdates(
           proxyNoUpdateResult = proxyResult;
         }
 
-        if (gh && gh.status === 'private_or_not_found') {
+        if (
+          gh &&
+          gh.status === 'private_or_not_found' &&
+          (channel !== 'preview' || gh.channel === 'preview')
+        ) {
           return {
             currentVersion,
             latestVersion: currentVersion,
@@ -527,8 +593,8 @@ export async function checkAppUpdates(
             releaseNotes:
               gh.releaseNotes ||
               'خدمة التحقق التلقائي غير متاحة حالياً أو لا توجد إصدارات منشورة جديدة.',
-            exeDownloadUrl: PINNED_EXE_DOWNLOAD_URL,
-            apkDownloadUrl: PINNED_APK_DOWNLOAD_URL,
+            exeDownloadUrl: channelAssets.exe,
+            apkDownloadUrl: channelAssets.apk,
             publishedDate: gh.publishedDate || now.toISOString().slice(0, 10),
             checkedAt,
             source: 'github_private_or_not_found',
@@ -557,9 +623,8 @@ export async function checkAppUpdates(
     if (latestRes.ok) {
       const releasePayload = await latestRes.json();
       if (channel === 'preview' && Array.isArray(releasePayload)) {
-        releaseData = (releasePayload as Array<Record<string, unknown>>).find(
-          (release) => release.prerelease === true && release.draft !== true
-        ) || null;
+        releaseData = selectLatestCompletePreviewRelease(releasePayload, repoTarget);
+        if (!releaseData) sawNotFound = true;
       } else if (releasePayload && typeof releasePayload === 'object') {
         releaseData = releasePayload as Record<string, unknown>;
       }
@@ -573,10 +638,9 @@ export async function checkAppUpdates(
           const list = (await listRes.json()) as unknown;
           if (Array.isArray(list) && list.length > 0) {
             releaseData = channel === 'preview'
-              ? (list as Array<Record<string, unknown>>).find(
-                  (release) => release.prerelease === true && release.draft !== true
-                ) || null
+              ? selectLatestCompletePreviewRelease(list, repoTarget)
               : list[0] as Record<string, unknown>;
+            if (channel === 'preview' && !releaseData) sawNotFound = true;
             if (releaseData) sawNotFound = false;
           }
       } else if (listRes.status === 404) {
@@ -681,14 +745,14 @@ export async function checkAppUpdates(
       );
       const relDate = (relPublishedTimestamp || now.toISOString()).slice(0, 10);
       const dateComparison = comparePublishTimestamps(
-        options?.localPublishedDate || localVersionMeta?.publishedDate,
+        effectiveLocalPublishedDate,
         relPublishedTimestamp || relDate
       );
       const isNewerByDate = isSameSemver && dateComparison === 'remote_newer';
 
-      let exeUrl = PINNED_EXE_DOWNLOAD_URL;
-      let apkUrl = PINNED_APK_DOWNLOAD_URL;
-      let portableExeUrl = PINNED_PORTABLE_EXE_DOWNLOAD_URL;
+      let exeUrl = channelAssets.exe;
+      let apkUrl = channelAssets.apk;
+      let portableExeUrl = channelAssets.portableExe;
       let portableExeSizeBytes: number | undefined;
       let portableExeSha256: string | undefined;
       let exeSizeBytes: number | undefined;
@@ -777,7 +841,7 @@ export async function checkAppUpdates(
         ...(apkSha256 ? { apkSha256 } : {}),
         publishedDate: relDate,
         publishedAt: relPublishedTimestamp || undefined,
-        localPublishedDate: localVersionMeta?.publishedDate,
+        localPublishedDate: effectiveLocalPublishedDate || undefined,
         dateComparison,
         checkedAt,
         source: 'github',
@@ -787,15 +851,14 @@ export async function checkAppUpdates(
     }
 
     if (sawNotFound && channel === 'preview') {
-      const previewUrl = `https://github.com/${repoTarget}/releases/download/preview-build`;
       return {
         currentVersion,
         latestVersion: currentVersion,
         hasUpdate: false,
         releaseTitle: 'لا يوجد إصدار معاينة منشور حالياً',
         releaseNotes: 'ستظهر تحديثات المعاينة هنا فور نشر إصدار تجريبي جديد.',
-        exeDownloadUrl: `${previewUrl}/BalaghatTracker-Setup-x64.exe`,
-        apkDownloadUrl: `${previewUrl}/BalaghatTracker-Android.apk`,
+        exeDownloadUrl: channelAssets.exe,
+        apkDownloadUrl: channelAssets.apk,
         publishedDate: now.toISOString().slice(0, 10),
         checkedAt,
         source: 'github',
@@ -812,8 +875,8 @@ export async function checkAppUpdates(
         releaseTitle: 'تعذر الوصول إلى التحديثات التلقائية',
         releaseNotes:
           'لا توجد إصدارات منشورة متاحة للتحميل المباشر حالياً.',
-        exeDownloadUrl: PINNED_EXE_DOWNLOAD_URL,
-        apkDownloadUrl: PINNED_APK_DOWNLOAD_URL,
+        exeDownloadUrl: channelAssets.exe,
+        apkDownloadUrl: channelAssets.apk,
         publishedDate: now.toISOString().slice(0, 10),
         checkedAt,
         source: 'github_private_or_not_found',
@@ -827,15 +890,14 @@ export async function checkAppUpdates(
   // verification could neither confirm nor refute, then offline defaults.
   if (proxyNoUpdateResult) return proxyNoUpdateResult;
   if (channel === 'preview') {
-    const previewUrl = `https://github.com/${LOCKED_UPDATE_REPO}/releases/download/preview-build`;
     return {
       currentVersion,
       latestVersion: currentVersion,
       hasUpdate: false,
       releaseTitle: 'تعذر فحص إصدارات المعاينة',
       releaseNotes: 'تعذر الاتصال بصفحة إصدارات المعاينة. أعد المحاولة عند توفر اتصال بالإنترنت.',
-      exeDownloadUrl: `${previewUrl}/BalaghatTracker-Setup-x64.exe`,
-      apkDownloadUrl: `${previewUrl}/BalaghatTracker-Android.apk`,
+      exeDownloadUrl: channelAssets.exe,
+      apkDownloadUrl: channelAssets.apk,
       publishedDate: now.toISOString().slice(0, 10),
       checkedAt,
       source: 'offline',
@@ -850,8 +912,8 @@ export async function checkAppUpdates(
     releaseTitle: localVersionMeta?.releaseTitle || `إصدار ${currentVersion}`,
     releaseNotes:
       localVersionMeta?.releaseNotes || 'أنت تستخدم أحدث إصدار معتمد ومستقر للنظام.',
-    exeDownloadUrl: pinnedAssetUrl(localVersionMeta?.exeDownloadUrl, PINNED_EXE_DOWNLOAD_URL),
-    apkDownloadUrl: pinnedAssetUrl(localVersionMeta?.apkDownloadUrl, PINNED_APK_DOWNLOAD_URL),
+    exeDownloadUrl: pinnedAssetUrl(localVersionMeta?.exeDownloadUrl, channelAssets.exe),
+    apkDownloadUrl: pinnedAssetUrl(localVersionMeta?.apkDownloadUrl, channelAssets.apk),
     publishedDate: localVersionMeta?.publishedDate || now.toISOString().slice(0, 10),
     checkedAt,
     source: 'offline',
@@ -941,6 +1003,7 @@ export async function performInAppUpdate(
     let targetVer =
       extractSemver(updateInfo?.latestVersion) || currentVer;
     const channel: UpdateChannel = updateInfo?.channel || getUpdateChannelPreference();
+    const channelAssets = getPinnedUpdateAssetUrls(channel);
 
     const isStaticOrigin =
       typeof window !== 'undefined' &&
@@ -1069,7 +1132,7 @@ export async function performInAppUpdate(
     const appliedTimestamp = remoteEffectivePublishedTs || new Date().toISOString();
 
     if (isCapacitorNative) {
-      const apkUrl = pinnedAssetUrl(updateInfo?.apkDownloadUrl, PINNED_APK_DOWNLOAD_URL);
+      const apkUrl = pinnedAssetUrl(updateInfo?.apkDownloadUrl, channelAssets.apk);
       report(25, `على أندرويد: تنزيل قابل للاستئناف لحزمة (${formattedTarget}) — يناسب الإنترنت البطيء...`);
       const dl = new ResumableApkDownload(apkUrl, (p) => {
         const mb = (n: number) => (n / 1048576).toFixed(1);
@@ -1120,10 +1183,10 @@ export async function performInAppUpdate(
       try {
         report(25, `جاري تحميل التحديث للإصدار (${formattedTarget}) وتجهيزه داخل البرنامج...`);
         const res = await win.electronPlatform.installInAppUpdate({
-          downloadUrl: pinnedAssetUrl(updateInfo?.exeDownloadUrl, PINNED_EXE_DOWNLOAD_URL),
+          downloadUrl: pinnedAssetUrl(updateInfo?.exeDownloadUrl, channelAssets.exe),
           expectedSizeBytes: updateInfo?.exeSizeBytes,
           expectedSha256: updateInfo?.exeSha256,
-          portableDownloadUrl: pinnedAssetUrl(updateInfo?.portableExeDownloadUrl, PINNED_PORTABLE_EXE_DOWNLOAD_URL),
+          portableDownloadUrl: pinnedAssetUrl(updateInfo?.portableExeDownloadUrl, channelAssets.portableExe),
           portableExpectedSizeBytes: updateInfo?.portableExeSizeBytes,
           portableExpectedSha256: updateInfo?.portableExeSha256,
         });

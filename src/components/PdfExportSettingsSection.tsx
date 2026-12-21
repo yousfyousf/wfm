@@ -108,6 +108,7 @@ export const PdfExportSettingsSection: React.FC<PdfExportSettingsSectionProps> =
   return (
     <section
       data-testid="pdf-export-settings-section"
+      dir={isEn ? 'ltr' : 'rtl'}
       className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -259,6 +260,7 @@ export const PdfExportSettingsSection: React.FC<PdfExportSettingsSectionProps> =
               <input
                 type="text"
                 data-testid="pdf-config-header-title"
+                dir="auto"
                 value={config.headerTitle}
                 onChange={(e) => setField('headerTitle', e.target.value)}
                 placeholder={
@@ -276,6 +278,7 @@ export const PdfExportSettingsSection: React.FC<PdfExportSettingsSectionProps> =
               <input
                 type="text"
                 data-testid="pdf-config-header-subtitle"
+                dir="auto"
                 value={config.headerSubtitle}
                 onChange={(e) => setField('headerSubtitle', e.target.value)}
                 placeholder={
@@ -293,6 +296,7 @@ export const PdfExportSettingsSection: React.FC<PdfExportSettingsSectionProps> =
               <input
                 type="text"
                 data-testid="pdf-config-footer-text"
+                dir="auto"
                 value={config.footerText}
                 onChange={(e) => setField('footerText', e.target.value)}
                 placeholder={
@@ -379,17 +383,18 @@ export const PdfExportSettingsSection: React.FC<PdfExportSettingsSectionProps> =
                   <div className="flex items-start justify-between gap-1">
                     <div className="flex-1 min-w-0">
                       {config.showProgramName && (
-                        <div className="text-[7px] font-bold text-sky-700 truncate">
+                      <div dir="auto" className="text-[7px] font-bold text-sky-700 truncate">
                           {displayProgram}
                         </div>
                       )}
                       <div
+                        dir="auto"
                         className="text-[8.5px] font-bold truncate"
                         style={{ color: config.headerBorderColor }}
                       >
                         {previewTitle}
                       </div>
-                      <div className="text-[6.5px] text-slate-500 truncate">
+                      <div dir="auto" className="text-[6.5px] text-slate-500 truncate">
                         {previewSubtitle}
                       </div>
                     </div>
@@ -411,7 +416,7 @@ export const PdfExportSettingsSection: React.FC<PdfExportSettingsSectionProps> =
 
                 {/* Footer preview */}
                 {config.footerText && (
-                  <div className="mt-1 pt-0.5 border-t border-slate-200 text-[6.5px] text-slate-500 truncate text-center">
+                  <div dir="auto" className="mt-1 pt-0.5 border-t border-slate-200 text-[6.5px] text-slate-500 truncate text-center">
                     {config.footerText}
                   </div>
                 )}

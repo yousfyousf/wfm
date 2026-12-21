@@ -106,13 +106,18 @@ export interface PlaceProposal {
   streetLocked: boolean;
 }
 
+/** Only fetch map labels for records with at least one empty name field. */
+export function needsMapPlaceNames(record: Pick<CustomerRecord, 'district' | 'street'>): boolean {
+  return !record.district.trim() || !record.street.trim();
+}
+
 /** Build the approval proposal for one record; null = nothing to change. */
-export function placeProposalFor(record: CustomerRecord, place: PlaceNames | null): PlaceProposal | null {
+export function placeProposalFor(record: CustomerRecord, place: PlaceNames | null, fillOnly = false): PlaceProposal | null {
   if (!place) return null;
-  const districtLocked = Boolean(record.districtManual && record.district);
-  const streetLocked = Boolean(record.streetManual && record.street);
-  const proposedDistrict = districtLocked ? record.district : place.district;
-  const proposedStreet = streetLocked ? record.street : place.street;
+  const districtLocked = Boolean(record.district.trim() && (record.districtManual || fillOnly));
+  const streetLocked = Boolean(record.street.trim() && (record.streetManual || fillOnly));
+  const proposedDistrict = districtLocked ? record.district : (place.district || record.district);
+  const proposedStreet = streetLocked ? record.street : (place.street || record.street);
   if (proposedDistrict === record.district && proposedStreet === record.street) return null;
   if (!proposedDistrict && !proposedStreet) return null;
   return {
@@ -147,11 +152,11 @@ export function applyPlaceProposals(
     const p = byKey.get(r.key);
     if (!p) return r;
     const patch: Partial<CustomerRecord> = {};
-    if (!p.districtLocked && p.proposedDistrict && p.proposedDistrict !== r.district) {
+    if (!p.districtLocked && !r.districtManual && r.district === p.currentDistrict && p.proposedDistrict && p.proposedDistrict !== r.district) {
       patch.district = p.proposedDistrict;
       patch.districtManual = true;
     }
-    if (!p.streetLocked && p.proposedStreet && p.proposedStreet !== r.street) {
+    if (!p.streetLocked && !r.streetManual && r.street === p.currentStreet && p.proposedStreet && p.proposedStreet !== r.street) {
       patch.street = p.proposedStreet;
       patch.streetManual = true;
     }

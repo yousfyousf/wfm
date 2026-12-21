@@ -9,6 +9,7 @@
  */
 import { readXlsxFast, type FastSheet } from './fastXlsx';
 import { parseCustomerSheets, parseCustomerWorkbookFast } from './customerWorkbookParse';
+import { estimateXlsxXmlUncompressedBytes } from './xlsxZipEstimate';
 import {
   parseSupplementaryRows,
   applySupplementaryImport,
@@ -30,20 +31,22 @@ export class ExcelImportCancelled extends Error {
 const FILE_WATCHDOG_MS = 180_000;
 
 /**
- * Use the machine hard during big work (Youssef 2026-12-18): workers
- * scale with CPU cores and reported memory instead of a timid cap of
- * 4, leaving cores free so the UI stays responsive.
+ * Bound Excel workers by both CPU and memory. Parsing retains expanded
+ * workbook structures, so a single-core/2GB device must not be forced to
+ * run two concurrent parses. Missing memory telemetry is treated
+ * conservatively because several mobile browsers do not expose it.
  */
 export function importWorkerCount(cores?: number, deviceMemoryGb?: number): number {
-  const c = Math.max(1, Math.floor(cores ?? 4));
-  // Half the cores max (18:30: 16 workers starved navigation);
-  // the UI/main thread must always have room to move between pages.
-  let count = Math.min(8, Math.max(2, Math.ceil(c / 2)));
-  if (deviceMemoryGb !== undefined && deviceMemoryGb > 0) {
-    if (deviceMemoryGb <= 2) count = Math.min(count, 2);
-    else if (deviceMemoryGb <= 4) count = Math.min(count, 4);
-    else if (deviceMemoryGb <= 8) count = Math.min(count, 8);
-  }
+  const c = typeof cores === 'number' && Number.isFinite(cores) && cores > 0
+    ? Math.max(1, Math.floor(cores))
+    : 4;
+  const memoryKnown = typeof deviceMemoryGb === 'number' && Number.isFinite(deviceMemoryGb) && deviceMemoryGb > 0;
+  // Leave capacity for the UI thread; never force more workers than cores.
+  let count = Math.min(8, c, Math.max(1, Math.ceil(c / 2)));
+  if (!memoryKnown) count = Math.min(count, 2);
+  else if (deviceMemoryGb! <= 2) count = Math.min(count, 1);
+  else if (deviceMemoryGb! <= 4) count = Math.min(count, 2);
+  else if (deviceMemoryGb! <= 8) count = Math.min(count, 6);
   return count;
 }
 
@@ -182,19 +185,53 @@ export function cancelExcelImport(): void {
 }
 
 /**
- * Parallel lanes for customer files, bounded by file size: each
- * in-flight parse holds the sheet XML + rows + records (hundreds of
- * MB on a 9k-record file), so unbounded parallelism on a many-core
- * machine can OOM a worker and fail the batch (Youssef 2026-12-18).
+ * Select safe parallel lanes from both compressed file sizes and exact XML
+ * uncompressed sizes read from standard XLSX ZIP Central Directory metadata.
+ * The 16 MiB XML guardrail is below the measured ~21.9 MiB 9k×57 workload:
+ * allow at most two lanes only when the browser reports >=8 GiB; otherwise
+ * process one file at a time. This is a concurrency cap, not an RSS estimate
+ * or expansion-ratio model. Unknown/invalid metadata always falls back to one
+ * lane; compressed-size tiers remain an additional cap for smaller XML sets.
  */
-export function customerImportLanes(sizes: number[], cores?: number, deviceMemoryGb?: number): number {
+export function customerImportLanes(
+  sizes: number[],
+  cores?: number,
+  deviceMemoryGb?: number,
+  expandedXmlBytes?: Array<number | null>,
+): number {
   if (!sizes.length) return 1;
+  if (!sizes.every((size) => Number.isSafeInteger(size) && size >= 0)) return 1;
   const biggest = Math.max(...sizes);
   let cap = 6;
   if (biggest > 15 * 1024 * 1024) cap = 2;
   else if (biggest > 6 * 1024 * 1024) cap = 3;
   else if (biggest > 3 * 1024 * 1024) cap = 4;
+
+  const xmlMetadataKnown = expandedXmlBytes?.length === sizes.length &&
+    expandedXmlBytes.every((size) => Number.isSafeInteger(size) && size! >= 0);
+  if (!xmlMetadataKnown) {
+    cap = 1;
+  } else {
+    const biggestXml = Math.max(...expandedXmlBytes as number[]);
+    if (biggestXml >= 16 * 1024 * 1024) {
+      const highMemoryKnown = typeof deviceMemoryGb === 'number' && Number.isFinite(deviceMemoryGb) && deviceMemoryGb >= 8;
+      cap = Math.min(cap, highMemoryKnown ? 2 : 1);
+    }
+  }
   return Math.max(1, Math.min(importWorkerCount(cores, deviceMemoryGb), sizes.length, cap));
+}
+
+const ZIP_PREFLIGHT_CONCURRENCY = 4;
+
+async function estimateImportXmlSizes(files: File[]): Promise<Array<number | null>> {
+  const estimates: Array<number | null> = [];
+  // Bound metadata reads so a large selection cannot allocate many directory
+  // buffers simultaneously. Promise.all preserves the source file ordering.
+  for (let start = 0; start < files.length; start += ZIP_PREFLIGHT_CONCURRENCY) {
+    const batch = files.slice(start, start + ZIP_PREFLIGHT_CONCURRENCY);
+    estimates.push(...await Promise.all(batch.map((file) => estimateXlsxXmlUncompressedBytes(file))));
+  }
+  return estimates;
 }
 
 function isOleXls(buffer: ArrayBuffer): boolean {
@@ -340,8 +377,9 @@ export async function parseCustomerFilesFast(
     // Bounded dispatch: a file's buffer is read only when a worker
     // slot is free. Loading all 63 buffers at once hung the app.
     const nav = typeof navigator !== 'undefined' ? (navigator as any) : undefined;
+    const expandedXmlBytes = await estimateImportXmlSizes(entries.map((entry) => entry.file));
     const lanes = customerImportLanes(
-      entries.map((e) => e.file.size), nav?.hardwareConcurrency, nav?.deviceMemory,
+      entries.map((e) => e.file.size), nav?.hardwareConcurrency, nav?.deviceMemory, expandedXmlBytes,
     );
     await Promise.all(Array.from({ length: lanes }, async () => {
       for (;;) {

@@ -14,6 +14,11 @@ import {
 import type { PublicSharedTemplate } from '../utils/templatesClient';
 import { useLanguage } from '../utils/i18n';
 import {
+  localizeActiveTemplateCopy,
+  localizeActiveTemplateImportWarning,
+  localizeActiveTemplateValidationMessage,
+} from './activeTemplateMessages';
+import {
   BASE_EXCEL_SPEC_COLUMNS,
   DEFAULT_CONTRACTORS,
   DEFAULT_LOCATIONS,
@@ -228,6 +233,8 @@ export const ActiveTemplateInspectionView: React.FC<
 }) => {
   const { language, isRtl, t } = useLanguage();
   const isEn = language === 'en';
+  const copy = (arabic: string, english: string) =>
+    localizeActiveTemplateCopy(arabic, english, isEn);
   const tpl = templateTab.template;
 
   // Independent storage key per template workspace
@@ -457,7 +464,7 @@ export const ActiveTemplateInspectionView: React.FC<
     );
     setManagedLocationsRevision((v) => v + 1);
     setDraft((prev) => ({ ...prev, location: clean }));
-    onNotify?.('success', `تمت إضافة "${clean}" إلى قائمة المواقع المعتمدة.`);
+    onNotify?.('success', copy(`تمت إضافة "${clean}" إلى قائمة المواقع المعتمدة.`, `Added "${clean}" to the approved locations.`));
   };
 
   const handleChangeSharedFlowmeterGroup = (location: string, meterGroupId: string) => {
@@ -722,7 +729,7 @@ export const ActiveTemplateInspectionView: React.FC<
   ) => {
     const trimmed = rawVal.trim();
     if (trimmed !== '' && parseNumericReading(trimmed) === null) {
-      onNotify?.('error', 'يرجى إدخال قيمة رقمية صالحة لقرائة الفلومياتر.');
+      onNotify?.('error', copy('يرجى إدخال قيمة رقمية صالحة لقراءة الفولوميتر.', 'Enter a valid numeric meter reading.'));
       return;
     }
     const opName = operatorProfile.name?.trim() || 'مستخدم القالب';
@@ -747,7 +754,10 @@ export const ActiveTemplateInspectionView: React.FC<
     if (prevPreview.isNegativeWarning) {
       onNotify?.(
         'error',
-        `تنبيه: القراءة المدخلة (${prevPreview.currentReading}) أقل من آخر قراءة لنفس الفلوميتر (${prevPreview.previousReading}) في "${loc}" (الكمية: ${prevPreview.expectedQuantity}).`
+        copy(
+          `تنبيه: القراءة المدخلة (${prevPreview.currentReading}) أقل من آخر قراءة لنفس الفولوميتر (${prevPreview.previousReading}) في "${loc}" (الكمية: ${prevPreview.expectedQuantity}).`,
+          `Warning: The current reading (${prevPreview.currentReading}) is lower than the previous meter reading (${prevPreview.previousReading}) at "${loc}" (quantity: ${prevPreview.expectedQuantity}).`
+        )
       );
     }
 
@@ -906,7 +916,7 @@ export const ActiveTemplateInspectionView: React.FC<
       );
       onNotify?.(
         'success',
-        `تم تحديث السجل (${updatedRec.workOrder}) في قالب "${templateTab.name}".`
+        copy(`تم تحديث السجل (${updatedRec.workOrder}) في قالب "${templateTab.name}".`, `Updated record (${updatedRec.workOrder}) in template "${templateTab.name}".`)
       );
       // Delay tones pruned (community sounds only).
     } else {
@@ -941,7 +951,10 @@ export const ActiveTemplateInspectionView: React.FC<
       const dedupeCls = classifyIncomingReport(reports, newRecord);
       if (dedupeCls.action === 'skip_exact_duplicate') {
         setValidationErrors([
-          'هذا السجل مسجل ومطابق تماماً في المحتوى والتاريخ بالفعل (تم منع التكرار تلقائياً).',
+          localizeActiveTemplateValidationMessage(
+            'هذا السجل مسجل ومطابق تماماً في المحتوى والتاريخ بالفعل (تم منع التكرار تلقائياً).',
+            isEn
+          ),
         ]);
         return;
       }
@@ -955,7 +968,7 @@ export const ActiveTemplateInspectionView: React.FC<
       });
       onNotify?.(
         'success',
-        `تم حفظ السجل (${newRecord.workOrder}) في قالب "${templateTab.name}".`
+        copy(`تم حفظ السجل (${newRecord.workOrder}) في قالب "${templateTab.name}".`, `Saved record (${newRecord.workOrder}) in template "${templateTab.name}".`)
       );
       // Delay tones pruned (community sounds only).
     }
@@ -991,7 +1004,7 @@ export const ActiveTemplateInspectionView: React.FC<
     if (duplicateRec) {
       const workOrderTitle = columnTitles?.['أمر العمل \\ العملية'] || 'أمر العمل';
       errs.push(
-        `${workOrderTitle} (${preparedDraft.workOrder.trim()}) مسجل مسبقاً في هذا القالب (${duplicateRec.location} · ${duplicateRec.operationDate}).`
+        `${workOrderTitle} (${preparedDraft.workOrder.trim()}) مسجل مسبقاً في هذا القالب (${duplicateRec.location} · ${duplicateRec.operationDate}).`,
       );
     }
     if (!editingId && !duplicateRec && errs.length === 0) {
@@ -1000,12 +1013,15 @@ export const ActiveTemplateInspectionView: React.FC<
         monthYear: extractMonthYear(preparedDraft.operationDate),
       } as unknown as Record<string, unknown>);
       if (cls.action === 'skip_exact_duplicate') {
-        errs.push('تم رصد سجل مطابق تماماً في البيانات والتاريخ — تم منعه لمنع التكرار.');
+        errs.push(localizeActiveTemplateValidationMessage('تم رصد سجل مطابق تماماً في البيانات والتاريخ — تم منعه لمنع التكرار.', isEn));
       }
     }
     if (errs.length > 0) {
-      setValidationErrors(errs);
-      onNotify?.('error', errs[0]);
+      const localizedErrors = errs.map((message) =>
+        localizeActiveTemplateValidationMessage(message, isEn)
+      );
+      setValidationErrors(localizedErrors);
+      onNotify?.('error', localizedErrors[0]);
       return;
     }
 
@@ -1090,7 +1106,7 @@ export const ActiveTemplateInspectionView: React.FC<
     recordDeletedIds([rec.id]);
     setReports((prev) => prev.filter((item) => item.id !== rec.id));
     if (editingId === rec.id) handleReset();
-    onNotify?.('success', `تم حذف السجل (${rec.workOrder || rec.id}) من القالب.`);
+    onNotify?.('success', copy(`تم حذف السجل (${rec.workOrder || rec.id}) من القالب.`, `Deleted record (${rec.workOrder || rec.id}) from the template.`));
   };
 
   const handleBulkDeleteReports = (targetRecords: ReportRecord[]) => {
@@ -1100,7 +1116,7 @@ export const ActiveTemplateInspectionView: React.FC<
     const idSet = new Set(ids);
     setReports((prev) => prev.filter((item) => !idSet.has(item.id)));
     if (editingId && idSet.has(editingId)) handleReset();
-    onNotify?.('success', `تم حذف ${targetRecords.length} سجل محدد من القالب.`);
+    onNotify?.('success', copy(`تم حذف ${targetRecords.length} سجل محدد من القالب.`, `Deleted ${targetRecords.length} selected record(s) from the template.`));
   };
 
   const handleBulkUpdateTemplateReports = (
@@ -1133,7 +1149,7 @@ export const ActiveTemplateInspectionView: React.FC<
     });
     onNotify?.(
       'success',
-      `تم تعديل "${snapshot.columnLabel}" لعدد ${snapshot.affectedCount} صف في "${templateTab.name}".`
+      copy(`تم تعديل "${snapshot.columnLabel}" لعدد ${snapshot.affectedCount} صف في "${templateTab.name}".`, `Updated "${snapshot.columnLabel}" in ${snapshot.affectedCount} row(s) in "${templateTab.name}".`)
     );
   };
 
@@ -1147,7 +1163,7 @@ export const ActiveTemplateInspectionView: React.FC<
       setReports(nextReports);
       onNotify?.(
         'info',
-        `تم التراجع عن التعديل الجماعي واستعادة ${restoredCount} صف في "${templateTab.name}".`
+        copy(`تم التراجع عن التعديل الجماعي واستعادة ${restoredCount} صف في "${templateTab.name}".`, `Undid the bulk edit and restored ${restoredCount} row(s) in "${templateTab.name}".`)
       );
     }
     setLastBulkEditSnapshot(null);
@@ -1162,7 +1178,7 @@ export const ActiveTemplateInspectionView: React.FC<
     setReports((prev) => prev.filter((r) => r.contractor !== contractor));
     setDeleteContractorModalOpen(false);
     setSelectedContractorToDelete('');
-    onNotify?.('success', `تم حذف ${count} سجل لـ "${contractor}" من القالب.`);
+    onNotify?.('success', copy(`تم حذف ${count} سجل لـ "${contractor}" من القالب.`, `Deleted ${count} record(s) for "${contractor}" from the template.`));
   };
 
   const handleExportExcel = async (filters?: ReportExcelFilters) => {
@@ -1185,8 +1201,8 @@ export const ActiveTemplateInspectionView: React.FC<
 
     setPendingSaveFileRequest({
       title: filters
-        ? `حفظ ملف تصدير "${templateTab.name}" المصفّى (.xlsx)`
-        : `حفظ ملف تصدير "${templateTab.name}" (.xlsx)`,
+        ? copy(`حفظ ملف تصدير "${templateTab.name}" المصفّى (.xlsx)`, `Save filtered export for "${templateTab.name}" (.xlsx)`)
+        : copy(`حفظ ملف تصدير "${templateTab.name}" (.xlsx)`, `Save export for "${templateTab.name}" (.xlsx)`),
       defaultFilename,
       extension: 'xlsx',
       onConfirm: async (finalFilename) => {
@@ -1207,7 +1223,7 @@ export const ActiveTemplateInspectionView: React.FC<
           maxDelayThreshold: alertSettings.maxDelayMinutesThreshold || 15,
         });
         triggerBlobDownload(blob, finalFilename);
-        onNotify?.('success', `تم تصدير "${finalFilename}" بنجاح.`);
+        onNotify?.('success', copy(`تم تصدير "${finalFilename}" بنجاح.`, `Exported "${finalFilename}" successfully.`));
       },
     });
   };
@@ -1217,7 +1233,7 @@ export const ActiveTemplateInspectionView: React.FC<
     const defaultFilename = `${baseName}_${selectedMonth}_مختصر_9_اعمدة.xlsx`;
 
     setPendingSaveFileRequest({
-      title: `حفظ التقرير المختصر "${templateTab.name}" (.xlsx)`,
+      title: copy(`حفظ التقرير المختصر "${templateTab.name}" (.xlsx)`, `Save summary report for "${templateTab.name}" (.xlsx)`),
       defaultFilename,
       extension: 'xlsx',
       onConfirm: async (finalFilename) => {
@@ -1236,7 +1252,7 @@ export const ActiveTemplateInspectionView: React.FC<
           maxDelayThreshold: alertSettings.maxDelayMinutesThreshold || 15,
         });
         triggerBlobDownload(blob, finalFilename);
-        onNotify?.('success', `تم تصدير المختصر (${finalFilename}) بنجاح.`);
+        onNotify?.('success', copy(`تم تصدير المختصر (${finalFilename}) بنجاح.`, `Exported summary (${finalFilename}) successfully.`));
       },
     });
   };
@@ -1264,9 +1280,9 @@ export const ActiveTemplateInspectionView: React.FC<
       );
       const filename = `${templateTab.name}_${safeWo}.xlsx`;
       triggerBlobDownload(blob, filename);
-      onNotify?.('success', `تم تصدير السجل (${rec.workOrder}) إلى Excel.`);
+      onNotify?.('success', copy(`تم تصدير السجل (${rec.workOrder}) إلى Excel.`, `Exported record (${rec.workOrder}) to Excel.`));
     } catch {
-      onNotify?.('error', `تعذر تصدير السجل (${rec.workOrder}) إلى Excel.`);
+      onNotify?.('error', copy(`تعذر تصدير السجل (${rec.workOrder}) إلى Excel.`, `Could not export record (${rec.workOrder}) to Excel. Please try again.`));
     }
   };
 
@@ -1291,9 +1307,9 @@ export const ActiveTemplateInspectionView: React.FC<
       const stamp = new Date().toISOString().slice(0, 10);
       const filename = `${templateTab.name}_محدد_${targetRecords.length}_${stamp}.xlsx`;
       triggerDownloadFromBlob(blob, filename);
-      onNotify?.('success', `تم تصدير ${targetRecords.length} سجل محدد إلى Excel.`);
+      onNotify?.('success', copy(`تم تصدير ${targetRecords.length} سجل محدد إلى Excel.`, `Exported ${targetRecords.length} selected record(s) to Excel.`));
     } catch {
-      onNotify?.('error', 'تعذر تصدير السجلات المحددة إلى Excel.');
+      onNotify?.('error', copy('تعذر تصدير السجلات المحددة إلى Excel.', 'Could not export the selected records to Excel. Please try again.'));
     }
   };
 
@@ -1399,7 +1415,7 @@ export const ActiveTemplateInspectionView: React.FC<
       if (result.reviewRows.length === 0) {
         setImportFeedback({
           type: 'error',
-          message: `لم يتم العثور على صفوف بيانات صالحة داخل "${file.name}".`,
+          message: copy(`لم يتم العثور على صفوف بيانات صالحة داخل "${file.name}".`, `No valid data rows were found in "${file.name}".`),
         });
         return;
       }
@@ -1410,7 +1426,9 @@ export const ActiveTemplateInspectionView: React.FC<
           reviewRows: result.reviewRows,
           newCustomColumns: result.newCustomColumns,
           skippedBlankRows: result.skippedRows,
-          imageSyncWarnings: result.imageSyncWarnings,
+          imageSyncWarnings: result.imageSyncWarnings.map((message) =>
+            localizeActiveTemplateImportWarning(message, isEn)
+          ),
         });
         return;
       }
@@ -1445,18 +1463,17 @@ export const ActiveTemplateInspectionView: React.FC<
       if (importedMonthSet.size > 1) setShowAllMonths(true);
       setImportFeedback({
         type: 'success',
-        message:
-          `تم استيراد ${mergedTpl.addedCount} سجل جديد${
-            mergedTpl.skippedDuplicatesCount > 0
-              ? ` (منع تكرار ${mergedTpl.skippedDuplicatesCount})`
-              : ''
-          }${importedImagesCount > 0 ? ` مع ${importedImagesCount} صورة مدمجة` : ''} من "${file.name}" إلى قالب "${templateTab.name}" بنجاح.` +
-          (result.imageSyncWarnings.length > 0 ? ` · ${result.imageSyncWarnings[0]}` : ''),
+        message: copy(
+          `تم استيراد ${mergedTpl.addedCount} سجل جديد${mergedTpl.skippedDuplicatesCount > 0 ? ` (منع تكرار ${mergedTpl.skippedDuplicatesCount})` : ''}${importedImagesCount > 0 ? ` مع ${importedImagesCount} صورة مدمجة` : ''} من "${file.name}" إلى قالب "${templateTab.name}" بنجاح.` +
+            (result.imageSyncWarnings.length > 0 ? ` · ${result.imageSyncWarnings[0]}` : ''),
+          `Imported ${mergedTpl.addedCount} new record(s)${mergedTpl.skippedDuplicatesCount > 0 ? ` (prevented ${mergedTpl.skippedDuplicatesCount} duplicate(s))` : ''}${importedImagesCount > 0 ? ` with ${importedImagesCount} embedded image(s)` : ''} from "${file.name}" into template "${templateTab.name}" successfully.` +
+            (result.imageSyncWarnings.length > 0 ? ` · ${localizeActiveTemplateImportWarning(result.imageSyncWarnings[0], true)}` : '')
+        ),
       });
     } catch {
       setImportFeedback({
         type: 'error',
-        message: `تعذر قراءة ملف الإكسيل "${file.name}".`,
+        message: copy(`تعذر قراءة ملف الإكسيل "${file.name}".`, `Could not read Excel file "${file.name}". The file may be damaged or in an unsupported format.`),
       });
     }
   };
@@ -1510,7 +1527,7 @@ export const ActiveTemplateInspectionView: React.FC<
     setReports(mergedReview.merged);
     setImportFeedback({
       type: 'success',
-      message: `تم اعتماد استيراد "${pendingImportReview.fileName}": إضافة ${mergedReview.addedCount} سجل وتحديث ${payload.recordsToUpdate.length} سجل في القالب.`,
+      message: copy(`تم اعتماد استيراد "${pendingImportReview.fileName}": إضافة ${mergedReview.addedCount} سجل وتحديث ${payload.recordsToUpdate.length} سجل في القالب.`, `Import "${pendingImportReview.fileName}" applied: added ${mergedReview.addedCount} record(s) and updated ${payload.recordsToUpdate.length} record(s) in the template.`),
     });
     setPendingImportReview(null);
   };
@@ -1523,7 +1540,9 @@ export const ActiveTemplateInspectionView: React.FC<
     let errorMsg: string | undefined;
     onUpdateTemplateSchema((prev) => {
       const res = mutateSchemaAddCustomColumn(prev, rawName, rawType);
-      errorMsg = res.error;
+      errorMsg = res.error
+        ? localizeActiveTemplateValidationMessage(res.error, isEn)
+        : undefined;
       return res.schema;
     });
     return errorMsg;
@@ -1536,7 +1555,9 @@ export const ActiveTemplateInspectionView: React.FC<
     let errorMsg: string | undefined;
     onUpdateTemplateSchema((prev) => {
       const res = mutateSchemaRenameColumn(prev, columnId, rawName);
-      errorMsg = res.error;
+      errorMsg = res.error
+        ? localizeActiveTemplateValidationMessage(res.error, isEn)
+        : undefined;
       return res.schema;
     });
     return errorMsg;
@@ -1576,6 +1597,7 @@ export const ActiveTemplateInspectionView: React.FC<
       data-testid={`active-template-workspace-${templateTab.id}`}
       className="space-y-4 sm:space-y-5"
       dir={isRtl ? 'rtl' : 'ltr'}
+      lang={language}
     >
       {/* Template Identity & Navigation Ribbon (Matches Workspace Operator Bar + Template Actions) */}
       <div className="glass-surface rounded-2xl px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 transition-colors">
@@ -1687,18 +1709,18 @@ export const ActiveTemplateInspectionView: React.FC<
         <Suspense
           fallback={
             <div className="glass-surface rounded-3xl p-6 text-center text-sm font-bold text-slate-500 dark:text-slate-400" role="status">
-              جاري التحميل…
+              {isEn ? 'Loading…' : 'جاري التحميل…'}
             </div>
           }
         >
           <FlowmeterMonthlyTemplateView templateTabId={templateTab.id} onNotify={onNotify} excelStyle={excelStyleConfig} />
         </Suspense>
       ) : tpl.kind === 'meter_search' || tpl.id === 'builtin_meter_search' ? (
-        <Suspense fallback={<div className="glass-surface rounded-3xl p-6 text-center text-sm font-bold text-slate-500" role="status">جاري التحميل…</div>}>
+        <Suspense fallback={<div className="glass-surface rounded-3xl p-6 text-center text-sm font-bold text-slate-500" role="status">{isEn ? 'Loading…' : 'جاري التحميل…'}</div>}>
           <MeterSearchView onNotify={onNotify} />
         </Suspense>
       ) : isCustomerInfoTemplate(tpl) ? (
-        <Suspense fallback={<div className="glass-surface rounded-3xl p-6 text-center text-sm font-bold text-slate-500" role="status">جاري التحميل…</div>}>
+        <Suspense fallback={<div className="glass-surface rounded-3xl p-6 text-center text-sm font-bold text-slate-500" role="status">{isEn ? 'Loading…' : 'جاري التحميل…'}</div>}>
           <CustomerInfoTemplateView templateTabId={templateTab.id} onNotify={onNotify} />
         </Suspense>
       ) : tpl.kind === 'code' && tpl.codeDefinition ? (
@@ -1778,7 +1800,7 @@ export const ActiveTemplateInspectionView: React.FC<
                   data-testid="gazala-matrix-grand-total"
                   className="rounded-lg bg-sky-500/12 border border-sky-500/30 px-2.5 py-1 text-xs font-bold font-mono-num text-sky-700 dark:text-sky-300"
                 >
-                  TOTAL: {flowmeterMatrix.grandTotal.toLocaleString('en-US')}
+                  {isEn ? 'TOTAL' : 'الإجمالي'}: {flowmeterMatrix.grandTotal.toLocaleString('en-US')}
                 </span>
                 <button
                   type="button"
@@ -1806,7 +1828,7 @@ export const ActiveTemplateInspectionView: React.FC<
                         rowSpan={2}
                         className="px-3 py-2 border border-slate-700 text-start whitespace-nowrap sticky start-0 bg-slate-800 z-20"
                       >
-                        اسم المدينة/ قرية
+                        {isEn ? 'City / village name' : 'اسم المدينة/ قرية'}
                       </th>
                       {flowmeterMatrix.dates.map((d, dIdx) => (
                         <th
@@ -1818,19 +1840,27 @@ export const ActiveTemplateInspectionView: React.FC<
                         </th>
                       ))}
                       <th className="px-3 py-1.5 border border-slate-700 text-center whitespace-nowrap">
-                        {formatArabicMonthLabel(selectedMonth)}
+                        {isEn
+                          ? new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric' }).format(
+                              new Date(
+                                Number(selectedMonth.split('-')[1]),
+                                Number(selectedMonth.split('-')[0]) - 1,
+                                1
+                              )
+                            )
+                          : formatArabicMonthLabel(selectedMonth)}
                       </th>
                     </tr>
                     <tr>
                       {flowmeterMatrix.dates.map((d) => (
                         <React.Fragment key={`${d}-sub`}>
-                          <th className="px-2 py-1 border border-slate-700 whitespace-nowrap">صوره الفولمياتر</th>
-                          <th className="px-2 py-1 border border-slate-700 whitespace-nowrap">قرائة الفلومياتر</th>
-                          <th className="px-2 py-1 border border-slate-700 whitespace-nowrap">الكمية المستهلكه</th>
+                          <th className="px-2 py-1 border border-slate-700 whitespace-nowrap">{isEn ? 'Meter photo' : 'صوره الفولمياتر'}</th>
+                          <th className="px-2 py-1 border border-slate-700 whitespace-nowrap">{isEn ? 'Meter reading' : 'قرائة الفلومياتر'}</th>
+                          <th className="px-2 py-1 border border-slate-700 whitespace-nowrap">{isEn ? 'Consumed quantity' : 'الكمية المستهلكه'}</th>
                         </React.Fragment>
                       ))}
                       <th className="px-3 py-1 border border-slate-700 text-center whitespace-nowrap">
-                        TOTAL
+                        {isEn ? 'TOTAL' : 'الإجمالي'}
                       </th>
                     </tr>
                   </thead>
@@ -1870,7 +1900,7 @@ export const ActiveTemplateInspectionView: React.FC<
                                   type="number"
                                   step="any"
                                   dir="ltr"
-                                  aria-label={`قرائة الفلومياتر ${loc} ${d}`}
+                                  aria-label={isEn ? `Meter reading ${loc} ${d}` : `قرائة الفلومياتر ${loc} ${d}`}
                                   data-testid={`matrix-reading-input-${dIdx}`}
                                   key={`${loc}|${d}|${cellValueStr}|${cell?.isCarriedForward ? 'cf' : 'raw'}`}
                                   defaultValue={cellValueStr}
@@ -1920,7 +1950,7 @@ export const ActiveTemplateInspectionView: React.FC<
                     {flowmeterMatrix.locations.length > 0 && (
                       <tr className="bg-slate-100 dark:bg-slate-800/80 font-bold">
                         <td className="px-3 py-1.5 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 sticky start-0 bg-slate-100 dark:bg-slate-800">
-                          TOTAL
+                          {isEn ? 'TOTAL' : 'الإجمالي'}
                         </td>
                         {flowmeterMatrix.dates.map((d) => (
                           <React.Fragment key={`total-${d}`}>
@@ -1991,7 +2021,14 @@ export const ActiveTemplateInspectionView: React.FC<
           onBulkExportExcel={(selectedRecords) => {
             void handleBulkExportExcel(selectedRecords);
           }}
-          onNotify={onNotify}
+          onNotify={(type, message) =>
+            onNotify?.(
+              type,
+              type === 'error'
+                ? localizeActiveTemplateValidationMessage(message, isEn)
+                : message
+            )
+          }
           onExportExcel={handleExportExcel}
           onExportSummaryMonth={handleExportSummaryMonth}
           onImportExcel={handleImportExcel}

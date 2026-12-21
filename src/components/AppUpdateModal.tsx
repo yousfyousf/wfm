@@ -19,6 +19,7 @@ import {
   compareSemver,
   formatReleaseAssetSize,
   formatReleaseDate,
+  formatUpdateCheckedAt,
   formatUpdateEta,
   formatUpdateSpeed,
   pauseActiveUpdateDownload,
@@ -334,7 +335,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                             hasUpdate ? 'text-amber-500' : 'text-emerald-500'
                           }`}
                         />
-                        <span>{updateInfo.releaseTitle}</span>
+                        <span dir="auto">{updateInfo.releaseTitle}</span>
                       </div>
                       {hasUpdate && (
                         <span
@@ -359,7 +360,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                       data-testid="update-modal-release-notes"
                       className="max-h-36 overflow-y-auto overscroll-contain rounded-lg bg-white/60 dark:bg-slate-900/50 border border-slate-200/70 dark:border-slate-700/60 px-3 py-2"
                     >
-                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                      <p dir="auto" className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
                         {cleanReleaseNotes(updateInfo.releaseNotes) ||
                           (isEn ? 'No release notes published.' : 'لا ملاحظات إصدار منشورة.')}
                       </p>
@@ -445,7 +446,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
 
                     <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono-num flex flex-wrap items-center justify-between gap-2 pt-0.5">
                       <span>
-                        {isEn ? 'Last checked:' : 'آخر فحص:'} {updateInfo.checkedAt}
+                        {isEn ? 'Last checked:' : 'آخر فحص:'} {formatUpdateCheckedAt(updateInfo.checkedAt, language)}
                       </span>
                       {updateInfo.commitSha && <span>#{updateInfo.commitSha}</span>}
                     </div>
@@ -488,7 +489,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                           className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/40 p-2.5 space-y-1.5"
                         >
                           <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-sky-900 dark:text-sky-200">
-                            <span>{progress.message}</span>
+                            <span dir="auto">{progress.message}</span>
                             <div className="flex items-center gap-2 shrink-0">
                               <span className="font-mono-num">{progress.percent}%</span>
                               {isUpdating && onCancelInAppUpdate && (
@@ -540,7 +541,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                           className="flex items-center gap-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300"
                         >
                           <AlertTriangle className="w-4 h-4 shrink-0" />
-                          <span>{errorMsg}</span>
+                          <span dir="auto">{errorMsg}</span>
                         </div>
                       )}
                     </div>

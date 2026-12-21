@@ -133,9 +133,17 @@ export type PublicSharedTemplate = Omit<
 >;
 
 const DISALLOWED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+// Creation limit only: never evict or truncate templates already in storage.
 const MAX_TEMPLATES = 250;
 const MAX_TRIED_BY = 300;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+export class TemplateCapacityError extends Error {
+  constructor() {
+    super(`وصل عدد القوالب إلى الحد الأقصى (${MAX_TEMPLATES}). احذف قالبًا موجودًا ثم أعد المحاولة.`);
+    this.name = 'TemplateCapacityError';
+  }
+}
 
 function sanitizeColumnTitles(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -606,7 +614,6 @@ export function createTemplatesStore(options?: {
         : [];
     return {
       templates: rawList
-        .slice(0, MAX_TEMPLATES)
         .map(parseTemplate)
         .filter((t): t is StoredTemplate => Boolean(t)),
       deletedTemplateIds: rawDeleted
@@ -635,7 +642,7 @@ export function createTemplatesStore(options?: {
   };
 
   const snapshotPayload = () => ({
-    templates: Array.from(templates.values()).slice(0, MAX_TEMPLATES),
+    templates: Array.from(templates.values()),
     deletedTemplateIds: [...deletedTemplateIds],
   });
 
@@ -739,6 +746,9 @@ export function createTemplatesStore(options?: {
     if (!cleanName) {
       throw new Error('اسم القالب مطلوب.');
     }
+    if (templates.size >= MAX_TEMPLATES) {
+      throw new TemplateCapacityError();
+    }
     const now = new Date().toISOString();
     const id = `tpl_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
     const excelStyle = sanitizeExcelStyleSchema(params.excelStyle);
@@ -774,14 +784,6 @@ export function createTemplatesStore(options?: {
     };
 
     templates.set(id, created);
-    if (templates.size > MAX_TEMPLATES) {
-      const oldest = Array.from(templates.values()).sort(
-        (a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime()
-      )[0];
-      if (oldest && oldest.id !== id) {
-        templates.delete(oldest.id);
-      }
-    }
     saveToDisk();
     return created;
   };
@@ -925,20 +927,14 @@ export function createTemplatesStore(options?: {
       templates: StoredTemplate[];
       deletedTemplateIds: string[];
     };
-  /**
-   * Merge an imported snapshot. With `resurrectFromBackup` (explicit owner
-   * full-backup restore only), templates present in the backup come back
-   * even if a tombstone deleted them on this server — the owner restoring
-   * his own backup means to bring them back (2026-12-18: «كمية المياه
-   * الموزعة بالغزالة» stayed missing after restore). Ordinary durable
-   * merges still let tombstones win, so deletions stay deleted.
-   */
-  const importMerge = (raw: unknown, opts?: { resurrectFromBackup?: boolean }): number => {
-    if (opts?.resurrectFromBackup) {
+  /** Restore only template tombstones named in the owner's per-item selection. */
+  const importMerge = (raw: unknown, opts?: { restoreTemplateIds?: readonly string[] }): number => {
+    if (opts?.restoreTemplateIds?.length) {
       const incoming = parseSnapshot(raw);
       const backupDeleted = new Set(incoming.deletedTemplateIds);
+      const selected = new Set(opts.restoreTemplateIds);
       for (const tpl of incoming.templates) {
-        if (!backupDeleted.has(tpl.id)) deletedTemplateIds.delete(tpl.id);
+        if (!backupDeleted.has(tpl.id) && selected.has(tpl.id)) deletedTemplateIds.delete(tpl.id);
       }
     }
     mergeSnapshot(raw);

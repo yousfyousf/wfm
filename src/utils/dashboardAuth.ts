@@ -52,6 +52,8 @@ export interface DashboardOtpVerifyResult {
   ok: boolean;
   isOwner?: boolean;
   token: string | null;
+  needsStaffPasswordSetup?: boolean;
+  passwordSetupToken?: string;
   email?: string;
   expiresAt?: string;
   isContinuous?: boolean;
@@ -97,10 +99,11 @@ export function isDashboardSessionExpired(
  */
 export function resolveEffectiveAccessRole(params: {
   isDashboardAuthenticated: boolean;
+  isDashboardOwner?: boolean;
   operatorName?: string;
   operatorPhone?: string;
 }): EffectiveAccessRole {
-  if (params.isDashboardAuthenticated === true) {
+  if (params.isDashboardAuthenticated === true && params.isDashboardOwner === true) {
     return 'owner_admin';
   }
   const hasName = Boolean(params.operatorName && params.operatorName.trim());
@@ -111,6 +114,21 @@ export function resolveEffectiveAccessRole(params: {
   return 'guest';
 }
 
+export type DashboardViewKind = 'owner' | 'staff';
+
+/** Staff sessions must never enter the owner dashboard component. */
+export function resolveDashboardViewKind(params: { isOwnerVerified: boolean; isStaffVerified: boolean }): DashboardViewKind {
+  return params.isStaffVerified && !params.isOwnerVerified ? 'staff' : 'owner';
+}
+
+export function shouldRequireOwnerPasswordSetup(
+  isOwner: boolean,
+  hasLocalCredential: boolean,
+  recoveryRequested: boolean
+): boolean {
+  return isOwner && (recoveryRequested || !hasLocalCredential);
+}
+
 export function buildDashboardAuthHeaders(
   tokenOverride?: string | null
 ): Record<string, string> | undefined {
@@ -119,6 +137,56 @@ export function buildDashboardAuthHeaders(
       ? tokenOverride
       : loadPersistedDashboardSession()?.token ?? null;
   return token ? { Authorization: `Bearer ${token}` } : undefined;
+}
+
+export type DashboardPermissionKey =
+  | 'community.posts.view'
+  | 'community.posts.create'
+  | 'community.posts.edit'
+  | 'community.posts.delete'
+  | 'community.comments.delete'
+  | 'users.view'
+  | 'users.export';
+
+export function resolveDashboardStaffSections(permissions: readonly DashboardPermissionKey[]) {
+  const assigned = new Set(permissions);
+  return {
+    communityPosts: assigned.has('community.posts.view'),
+    userSummaries: assigned.has('users.view'),
+    userExport: assigned.has('users.export'),
+  };
+}
+
+export async function loadDashboardPermissions(token: string): Promise<{
+  ok: boolean;
+  isOwner: boolean;
+  permissions: DashboardPermissionKey[];
+}> {
+  const outcome = await getJsonFromBackendEndpoints<{
+    ok?: boolean;
+    isOwner?: boolean;
+    permissions?: unknown;
+  }>('/api/dashboard/access/permissions', {
+    headers: buildDashboardAuthHeaders(token),
+    timeoutMs: 8_000,
+  });
+  const known = new Set<DashboardPermissionKey>([
+    'community.posts.view',
+    'community.posts.create',
+    'community.posts.edit',
+    'community.posts.delete',
+    'community.comments.delete',
+    'users.view',
+    'users.export',
+  ]);
+  const permissions = Array.isArray(outcome.data?.permissions)
+    ? outcome.data.permissions.filter((item): item is DashboardPermissionKey => typeof item === 'string' && known.has(item as DashboardPermissionKey))
+    : [];
+  return {
+    ok: Boolean(outcome.ok && outcome.data?.ok),
+    isOwner: Boolean(outcome.data?.isOwner),
+    permissions,
+  };
 }
 
 export function purgeLegacyDashboardV1SessionOnly(): void {
@@ -134,7 +202,7 @@ export function purgeLegacyDashboardV1SessionOnly(): void {
 }
 
 export async function hydrateDashboardSessionVault(): Promise<void> {
-  await hydrateSecureTokenStorage([DASHBOARD_SESSION_STORAGE_KEY]);
+  await hydrateSecureTokenStorage([DASHBOARD_SESSION_STORAGE_KEY, OWNER_CREDENTIAL_KEY]);
 }
 
 export function clearDashboardSessionStorage(): void {
@@ -403,9 +471,18 @@ export async function checkDashboardServerSession(options?: {
 
 export async function requestDashboardOtpCode(
   email: string,
-  isEn = false
+  isEn = false,
+  purpose: 'first-login' | 'password-recovery' = 'first-login'
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
   const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail !== OWNER_EMAIL) {
+    return {
+      ok: false,
+      error: isEn
+        ? 'Dashboard OTP is reserved for the owner device setup or owner recovery. Staff must use an owner-issued one-time code.'
+        : 'رمز OTP مخصص لإعداد جهاز المالك أو استعادته فقط. يستخدم الموظف رمزاً لمرة واحدة يصدره المالك.',
+    };
+  }
   if (!isValidEmailAddress(cleanEmail)) {
     return {
       ok: false,
@@ -419,24 +496,25 @@ export async function requestDashboardOtpCode(
     ok?: boolean;
     message?: string;
     error?: string;
-  }>('/api/dashboard/request-otp', { email: cleanEmail }, { timeoutMs: 15_000 });
+  }>('/api/dashboard/request-otp', { email: cleanEmail, purpose }, { timeoutMs: 15_000 });
 
   if (!outcome.ok) {
+    const emailUnavailableMessage = isEn
+      ? 'Email delivery for verification codes is not configured or is currently unavailable on this server.'
+      : 'إرسال رموز التحقق بالبريد غير مهيأ أو غير متاح حاليًا على هذا الخادم.';
     return {
       ok: false,
-      error:
-        outcome.error ||
-        (isEn ? 'Could not send verification code.' : 'تعذر إرسال كود التحقق.'),
+      error: outcome.statusCode === 503
+        ? emailUnavailableMessage
+        : outcome.error || (isEn ? 'Could not send verification code.' : 'تعذر إرسال كود التحقق.'),
     };
   }
 
   return {
     ok: true,
-    message:
-      outcome.data?.message ||
-      (isEn
-        ? 'Verification code sent to your email. Please check Inbox or Spam.'
-        : 'تم إرسال كود التحقق إلى بريدك الإلكتروني. يرجى مراجعة صندوق الوارد أو الرسائل غير المرغوب فيها.'),
+    message: isEn
+      ? 'If this email is registered and authorized, a verification code will arrive when server email delivery is configured and working.'
+      : 'إذا كان البريد مسجلاً ومصرحًا، فسيصل رمز التحقق عند تهيئة خدمة البريد على الخادم وعملها.',
   };
 }
 
@@ -449,6 +527,16 @@ export async function verifyDashboardOtpCode(params: {
   const isEn = Boolean(params.isEn);
   const cleanEmail = String(params.email || '').trim().toLowerCase();
   const cleanCode = sanitizeOtpDigits(params.code);
+  if (cleanEmail !== OWNER_EMAIL) {
+    return {
+      ok: false,
+      token: null,
+      stayDays: params.stayDays,
+      error: isEn
+        ? 'Dashboard OTP is available only to the owner.'
+        : 'رمز OTP متاح للمالك فقط.',
+    };
+  }
   if (!isValidEmailAddress(cleanEmail)) {
     return {
       ok: false,
@@ -477,6 +565,8 @@ export async function verifyDashboardOtpCode(params: {
     expiresAt?: string;
     isContinuous?: boolean;
     sessionTtlDays?: number;
+    requiresStaffPasswordSetup?: boolean;
+    passwordSetupToken?: string;
     error?: string;
   }>(
     '/api/dashboard/verify-otp',
@@ -499,6 +589,18 @@ export async function verifyDashboardOtpCode(params: {
         (isEn
           ? 'Verification code is invalid or expired.'
           : 'كود التحقق غير صحيح أو انتهت صلاحيته.'),
+    };
+  }
+
+  if (outcome.data?.requiresStaffPasswordSetup && typeof outcome.data.passwordSetupToken === 'string') {
+    return {
+      ok: true,
+      isOwner: false,
+      token: null,
+      needsStaffPasswordSetup: true,
+      passwordSetupToken: outcome.data.passwordSetupToken,
+      email: outcome.data.email || cleanEmail,
+      stayDays: params.stayDays,
     };
   }
 
@@ -632,6 +734,73 @@ export async function loginDashboardWithPassword(params: { email: string; passwo
   if (!outcome.ok || !token) return { ok: false, token: null, stayDays: params.stayDays, error: outcome.error || outcome.data?.error };
   const isContinuous = outcome.data?.isContinuous ?? params.stayDays === 0;
   savePersistedDashboardSession({ token, stayDays: params.stayDays, isContinuous, expiresAt: outcome.data?.expiresAt, email: outcome.data?.email });
-  emitDashboardSessionChanged({ authenticated: true, isOwner: true, email: outcome.data?.email, expiresAt: outcome.data?.expiresAt || null, stayDays: params.stayDays, isContinuous, reason: 'login' });
-  return { ok: true, isOwner: true, token, email: outcome.data?.email, expiresAt: outcome.data?.expiresAt, isContinuous, stayDays: params.stayDays };
+  const isOwner = Boolean(outcome.data?.isOwner);
+  emitDashboardSessionChanged({ authenticated: true, isOwner, email: outcome.data?.email, expiresAt: outcome.data?.expiresAt || null, stayDays: params.stayDays, isContinuous, reason: 'login' });
+  return { ok: true, isOwner, token, email: outcome.data?.email, expiresAt: outcome.data?.expiresAt, isContinuous, stayDays: params.stayDays };
+}
+
+export async function completeStaffDashboardPasswordSetup(params: {
+  email: string;
+  password: string;
+  code: string;
+  stayDays: DashboardSessionStayDays;
+}): Promise<DashboardOtpVerifyResult> {
+  const email = params.email.trim().toLowerCase();
+  const outcome = await postJsonToBackendEndpoints<{
+    ok?: boolean;
+    isOwner?: boolean;
+    email?: string;
+    sessionToken?: string;
+    expiresAt?: string;
+    isContinuous?: boolean;
+    error?: string;
+  }>('/api/dashboard/staff/set-password', {
+    email,
+    password: params.password,
+    setupToken: params.code,
+    stayDays: params.stayDays,
+  }, { timeoutMs: 15_000 });
+  const token = outcome.data?.sessionToken || null;
+  if (!outcome.ok || !token || outcome.data?.isOwner) {
+    return { ok: false, token: null, stayDays: params.stayDays, error: outcome.error || outcome.data?.error };
+  }
+  const isContinuous = outcome.data?.isContinuous ?? params.stayDays === 0;
+  savePersistedDashboardSession({ token, stayDays: params.stayDays, isContinuous, expiresAt: outcome.data?.expiresAt, email: outcome.data?.email || email });
+  emitDashboardSessionChanged({ authenticated: true, isOwner: false, email: outcome.data?.email || email, expiresAt: outcome.data?.expiresAt || null, stayDays: params.stayDays, isContinuous, reason: 'login' });
+  return { ok: true, isOwner: false, token, email: outcome.data?.email || email, expiresAt: outcome.data?.expiresAt, isContinuous, stayDays: params.stayDays };
+}
+
+export async function issueStaffDashboardPasswordCode(emailValue: string): Promise<{
+  ok: boolean;
+  email?: string;
+  code?: string;
+  purpose?: 'initial-setup' | 'password-recovery';
+  expiresAt?: string;
+  error?: string;
+}> {
+  const email = String(emailValue || '').trim().toLowerCase();
+  if (!isValidEmailAddress(email) || email === OWNER_EMAIL) {
+    return { ok: false, error: 'بريد موظف Dashboard غير صالح.' };
+  }
+  const outcome = await postJsonToBackendEndpoints<{
+    ok?: boolean;
+    email?: string;
+    code?: string;
+    purpose?: 'initial-setup' | 'password-recovery';
+    expiresAt?: string;
+    error?: string;
+  }>('/api/dashboard/staff/password/recovery-code', { email }, {
+    headers: buildDashboardAuthHeaders(),
+    timeoutMs: 15_000,
+  });
+  if (!outcome.ok || !outcome.data?.code || !outcome.data.expiresAt) {
+    return { ok: false, error: outcome.error || outcome.data?.error || 'تعذر إنشاء رمز إعداد/استعادة كلمة المرور.' };
+  }
+  return {
+    ok: true,
+    email: outcome.data.email || email,
+    code: outcome.data.code,
+    purpose: outcome.data.purpose,
+    expiresAt: outcome.data.expiresAt,
+  };
 }

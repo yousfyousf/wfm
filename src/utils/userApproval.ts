@@ -9,9 +9,8 @@ import {
 
 /**
  * Sync approval only (v2.0.41): entering the app needs just name + phone.
- * A record here exists only when the user opts into synchronization with a
- * password; the owner approves that sync request in the dashboard. Until
- * then no operator token is issued and no workspace/community data syncs.
+ * A sync account always has a password. Ordinary new registrations activate
+ * automatically; an account re-requested after owner unban waits for approval.
  */
 export type UserApprovalStatus = 'none' | 'pending' | 'approved' | 'suspended' | 'banned';
 export type SyncApprovalStatus = UserApprovalStatus;
@@ -46,10 +45,18 @@ export async function requestSyncAccess(params: {
   operatorName?: string;
   operatorPhone?: string;
   /** First-registration password; sent once over HTTPS, hashed server-side. */
-  password?: string;
-  /** Keep this request pending until an owner explicitly approves it. */
-  requireOwnerApproval?: boolean;
+  password: string;
 }): Promise<{ status: UserApprovalStatus | null; hasPassword?: boolean; error?: string; code?: string }> {
+  if (!params.password.trim() || params.password.length < 6 || params.password.length > 128) {
+    const missing = !params.password.trim();
+    return {
+      status: null,
+      code: missing ? 'registration_password_required' : 'registration_password_invalid',
+      error: missing
+        ? 'يلزم تعيين كلمة سر للحساب.'
+        : 'يجب أن تكون كلمة السر بين 6 و128 حرفاً.',
+    };
+  }
   const userKey = getUserApprovalKey();
   const payload: Record<string, unknown> = {
     userKey,
@@ -57,8 +64,7 @@ export async function requestSyncAccess(params: {
   };
   if (params.operatorName?.trim()) payload.operatorName = params.operatorName.trim();
   if (params.operatorPhone?.trim()) payload.operatorPhone = params.operatorPhone.trim();
-  if (params.password) payload.password = params.password;
-  if (params.requireOwnerApproval) payload.requireOwnerApproval = true;
+  payload.password = params.password;
   payload.deviceSecretHash = await getDeviceSecretHash();
   const outcome = await postJsonToBackendEndpoints<{
     ok?: boolean;

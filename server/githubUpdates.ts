@@ -178,6 +178,60 @@ export function compareSemverStrings(current: string, target: string): number {
   return t4 - c4;
 }
 
+function selectLatestCompletePreviewRelease(
+  releases: unknown,
+  repo: string
+): Record<string, unknown> | null {
+  if (!Array.isArray(releases)) return null;
+  const candidates = releases.flatMap((raw, index) => {
+    if (!raw || typeof raw !== 'object') return [];
+    const release = raw as Record<string, unknown>;
+    const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
+    const name = typeof release.name === 'string' ? release.name : '';
+    const version = extractSemverFromText(tag) || extractSemverFromText(name);
+    const publishedAt = typeof release.published_at === 'string' ? release.published_at : '';
+    const assets = Array.isArray(release.assets)
+      ? (release.assets as Array<Record<string, unknown>>)
+      : [];
+    const setup = assets.find((asset) => /setup.*\.exe$/i.test(String(asset.name || '')));
+    const apk = assets.find((asset) => /\.apk$/i.test(String(asset.name || '')));
+    const hasUsableAsset = (asset: Record<string, unknown> | undefined) =>
+      Boolean(
+        asset &&
+        typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0 &&
+        isTrustedGitHubDownloadUrl(
+          typeof asset.browser_download_url === 'string' ? asset.browser_download_url : undefined,
+          repo
+        )
+      );
+    if (
+      release.prerelease !== true ||
+      release.draft !== false ||
+      !version ||
+      !parseReleaseTimestamp(publishedAt) ||
+      !hasUsableAsset(setup) ||
+      !hasUsableAsset(apk)
+    ) return [];
+    const assetTimestamps = assets.flatMap((asset) => [
+      typeof asset.updated_at === 'string' ? asset.updated_at : undefined,
+      typeof asset.created_at === 'string' ? asset.created_at : undefined,
+    ]);
+    const newestTimestamp = pickNewestTimestamp(
+      typeof release.updated_at === 'string' ? release.updated_at : undefined,
+      publishedAt,
+      ...assetTimestamps
+    );
+    return [{ release, version, index, timestampMs: parseReleaseTimestamp(newestTimestamp)?.ms || 0 }];
+  });
+  candidates.sort((a, b) => {
+    const versionOrder = compareSemverStrings(a.version, b.version);
+    if (versionOrder !== 0) return versionOrder;
+    if (a.timestampMs !== b.timestampMs) return b.timestampMs - a.timestampMs;
+    return a.index - b.index;
+  });
+  return candidates[0]?.release || null;
+}
+
 export function createGitHubUpdatesClient(deps?: {
   getEnv?: () => GitHubUpdatesEnv;
   fetchImpl?: typeof fetch;
@@ -263,10 +317,7 @@ export function createGitHubUpdatesClient(deps?: {
       lastStatus = latestRes.status;
 
       if (channel === 'preview' && latestRes.ok && Array.isArray(latestRes.data)) {
-        releaseData =
-          (latestRes.data as Array<Record<string, unknown>>).find(
-            (release) => release.prerelease === true && release.draft !== true
-          ) || null;
+        releaseData = selectLatestCompletePreviewRelease(latestRes.data, repo);
       } else if (latestRes.ok && latestRes.data && typeof latestRes.data === 'object') {
         releaseData = latestRes.data as Record<string, unknown>;
       } else if (latestRes.status === 404) {
@@ -278,7 +329,7 @@ export function createGitHubUpdatesClient(deps?: {
         if (listRes.ok && Array.isArray(listRes.data) && listRes.data.length > 0) {
           const releases = listRes.data as Array<Record<string, unknown>>;
           releaseData = channel === 'preview'
-            ? releases.find((release) => release.prerelease === true && release.draft !== true) || null
+            ? selectLatestCompletePreviewRelease(releases, repo)
             : releases[0];
         }
       }

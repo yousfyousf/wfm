@@ -113,8 +113,8 @@ export async function fetchComposioStatus(
         error:
           raw?.error ||
           (isEn
-            ? 'Please sign in with Google or Owner credentials first to view cloud integrations.'
-            : 'يرجى تسجيل الدخول بحساب جوجل أو المالك أولاً لعرض التكاملات السحابية.'),
+            ? 'Please sign in with the application or owner account first to view cloud integrations.'
+            : 'يرجى تسجيل الدخول بحساب التطبيق أو المالك أولاً لعرض التكاملات السحابية.'),
       };
     }
     if (!outcome.ok && !raw?.error) {
@@ -156,10 +156,10 @@ export async function fetchComposioStatus(
       connectedCount: 0,
       connectedAccounts: [],
       toolkits: [],
-      error: isAbort
-        ? isEn
-          ? 'Composio status request timed out. Check your connection or sign in first.'
-          : 'انتهت مهلة فحص حالة Composio. تحقق من الاتصال أو سجّل الدخول أولاً.'
+        error: isAbort
+          ? isEn
+          ? 'Composio status request timed out. Check your connection or application session.'
+          : 'انتهت مهلة فحص حالة Composio. تحقق من الاتصال أو جلسة التطبيق.'
         : isEn
         ? 'Could not reach the Composio server right now.'
         : 'تعذر الاتصال بخادم Composio حالياً.',
@@ -399,18 +399,23 @@ export function setCustomUserCloudId(nextId: string): string {
   return cleaned;
 }
 
+export function filterEnabledComposioToolSlugs(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map(String).filter((slug) => !/^(?:GOOGLE|GMAIL)/i.test(slug.trim()));
+}
+
 export function loadEnabledComposioTools(userId: string): string[] {
   if (typeof localStorage === 'undefined') return [];
   try {
     const raw = localStorage.getItem(`${STORAGE_COMPOSIO_ENABLED_TOOLS_PREFIX}${userId}`);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed.map(String);
+      return filterEnabledComposioToolSlugs(parsed);
     }
   } catch {
     // ignore
   }
-  return ['GMAIL_SEND_EMAIL', 'GOOGLECALENDAR_CREATE_EVENT', 'GOOGLEDRIVE_CREATE_FILE_FROM_TEXT'];
+  return [];
 }
 
 export function saveEnabledComposioTools(userId: string, toolSlugs: string[]): void {

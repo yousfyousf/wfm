@@ -18,7 +18,7 @@ test('DATABASE_URL: Neon pooled URL parses with TLS and drops unknown params', (
   assert.equal(cfg.user, 'wfm_owner');
   assert.equal(cfg.password, 'p@ss:word');
   assert.equal(cfg.database, 'neondb');
-  assert.deepEqual(cfg.ssl, { rejectUnauthorized: false });
+  assert.deepEqual(cfg.ssl, { rejectUnauthorized: true });
   assert.equal(cfg.max, 3);
 });
 
@@ -51,6 +51,18 @@ test('DATABASE_URL: sslmode variants map to pg ssl options', () => {
   assert.deepEqual(sslOptionForMode(null, 'db.example.com'), {
     rejectUnauthorized: false,
   });
+  assert.deepEqual(sslOptionForMode('require', 'ep-x-pooler.eu-central-1.aws.neon.tech'), {
+    rejectUnauthorized: true,
+  });
+  assert.deepEqual(sslOptionForMode(null, 'ep-x.eu-central-1.aws.neon.tech'), {
+    rejectUnauthorized: true,
+  });
+  assert.deepEqual(sslOptionForMode('disable', 'ep-x.eu-central-1.aws.neon.tech'), {
+    rejectUnauthorized: true,
+  });
+  assert.deepEqual(sslOptionForMode('no-verify', 'ep-x.eu-central-1.aws.neon.tech'), {
+    rejectUnauthorized: false,
+  });
 
   const local = parseDatabaseUrl('postgres://dev:dev@localhost:5433/wfm_dev');
   assert.ok(local);
@@ -81,6 +93,14 @@ test('resolvePoolConfig: DATABASE_URL wins over SQL_*, SQL_* still works', () =>
   });
   assert.equal(both?.source, 'database_url');
   assert.equal(both?.host, 'ep-x.aws.neon.tech');
+
+  const invalidPrimaryDoesNotFallThrough = resolvePoolConfig({
+    DATABASE_URL: 'not-a-postgres-url',
+    SQL_HOST: 'different-db.internal',
+    SQL_USER: 'sql_user',
+    SQL_DB_NAME: 'sql_db',
+  });
+  assert.equal(invalidPrimaryDoesNotFallThrough, null);
 
   const sqlOnly = resolvePoolConfig({
     SQL_HOST: '10.0.0.5',

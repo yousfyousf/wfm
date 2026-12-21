@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { ReportRecord } from './reportLogic.js';
 import {
   buildComposioReportsSummary,
+  filterEnabledComposioToolSlugs,
   isAllowedComposioMessageOrigin,
 } from './composioService.js';
 
@@ -73,4 +74,23 @@ test('isAllowedComposioMessageOrigin accepts strict matching window origin and l
       (globalThis as { window?: unknown }).window = originalWindow;
     }
   }
+});
+
+test('stored Google Composio tools are filtered while non-Google tools remain enabled', () => {
+  assert.deepEqual(
+    filterEnabledComposioToolSlugs([
+      'GMAIL_SEND_EMAIL',
+      'GOOGLECALENDAR_CREATE_EVENT',
+      'GOOGLEDRIVE_CREATE_FILE_FROM_TEXT',
+      'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL',
+      'NOTION_CREATE_NOTION_PAGE',
+      'GITHUB_GET_THE_AUTHENTICATED_USER',
+    ]),
+    [
+      'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL',
+      'NOTION_CREATE_NOTION_PAGE',
+      'GITHUB_GET_THE_AUTHENTICATED_USER',
+    ]
+  );
+  assert.deepEqual(filterEnabledComposioToolSlugs(null), []);
 });

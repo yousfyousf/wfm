@@ -16,8 +16,10 @@ import {
   mergeFlowmeterTemplateReports,
   FLOWMETER_MONTHLY_TEMPLATE_ID,
   monthDayDates,
+  resolveAutomaticBeforeReading,
   resolveFlowmeterRegions,
   setFlowmeterRegionsMeter,
+  translateFlowmeterTemplateMessage,
   type FlowmeterMeterKind,
   upsertFlowmeterReading,
   validateFlowmeterReadingForm,
@@ -30,6 +32,7 @@ import { loadPdfExportConfig } from '../utils/pdfExportConfig';
 import {
   applyFlowmeterImport,
   parseFlowmeterExcelFile,
+  translateFlowmeterImportMessage,
   type FlowmeterImportMode,
   type FlowmeterImportPreview,
 } from '../utils/flowmeterExcelImport';
@@ -57,6 +60,7 @@ import { SuggestionInput } from './SuggestionInput';
 import { copyTextToClipboard } from '../utils/bulkExport';
 import { compressPhotoToDataUrl } from '../utils/photoCompress';
 import { readFlowmeterPhoto } from '../utils/flowmeterOcr';
+import { confirmCloudOcrConsent } from '../utils/cloudOcrConsent';
 import { adaptExcelStyleForTemplate, type ExcelTableStyleConfig } from '../utils/excelStyleConfig';
 export { compressPhotoToDataUrl } from '../utils/photoCompress';
 import {
@@ -67,6 +71,7 @@ import {
   saveFlowmeterStored,
   type FlowmeterStoredState,
 } from '../utils/flowmeterStorage';
+import { useLanguage } from '../utils/i18n';
 
 type StoredState = FlowmeterStoredState;
 
@@ -82,6 +87,8 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   onNotify?: (type: 'success' | 'info' | 'error', message: string) => void;
   excelStyle?: ExcelTableStyleConfig;
 }> = ({ templateTabId, onNotify, excelStyle }) => {
+  const { language, dir } = useLanguage();
+  const tr = (ar: string, en: string) => language === 'ar' ? ar : en;
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
@@ -104,7 +111,9 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const [formPhotoTouched, setFormPhotoTouched] = useState(false);
   // قراءة الفلوميتر من الصورة المرفقة (محليًا): تُعبّأ في «بعد» إن
   // قُرئت بثقة، قابلة للتعديل قبل الحفظ، ولا تعبئة عند الغموض.
-  const [photoReadingState, setPhotoReadingState] = useState<'idle' | 'reading' | 'filled' | 'unreadable'>('idle');
+  const [photoReadingState, setPhotoReadingState] = useState<'idle' | 'reading' | 'filled' | 'ambiguous' | 'selected' | 'unreadable'>('idle');
+  const [photoCandidates, setPhotoCandidates] = useState<number[]>([]);
+  const photoReadRequestRef = useRef(0);
   const autoAfterValueRef = useRef<string | null>(null);
   const [formErrors, setFormErrors] = useState<string[]>([]);
   // «قبل» المعبأ تلقائياً من آخر قراءة على نفس الفلوميتر المشترك ومصدره
@@ -115,6 +124,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     group: string;
   } | null>(null);
   const autoBeforeValueRef = useRef<string | null>(null);
+  const beforeEditedManuallyRef = useRef(false);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [readingsSearch, setReadingsSearch] = useState('');
   const [showAllReadings, setShowAllReadings] = useState(false);
@@ -235,7 +245,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         if (cancelled) return;
         setStored((prev) => mergeFlowmeterStates(prev, result.state));
         if (result.recoveredFrom.length > 0) {
-          onNotify?.('success', 'تم استرجاع قراءات فلوميتر سابقة من النسخة الاحتياطية المحلية وعرضها.');
+          onNotify?.('success', tr('تم استرجاع قراءات فلوميتر سابقة من النسخة الاحتياطية المحلية وعرضها.', 'Previous flowmeter readings were restored from the local backup.'));
         }
       })
       .catch(() => {
@@ -260,7 +270,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           saveFailureNotifiedRef.current = true;
           onNotify?.(
             'error',
-            'تعذر حفظ قراءات الفلوميتر محلياً (التخزين ممتلئ)؛ صدّر Excel كنسخة احتياطية قبل إغلاق التطبيق.'
+            tr('تعذر حفظ قراءات الفلوميتر محلياً (التخزين ممتلئ)؛ صدّر Excel كنسخة احتياطية قبل إغلاق التطبيق.', 'Could not save flowmeter readings locally (storage is full); export an Excel backup before closing the app.')
           );
         }
       });
@@ -318,7 +328,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       valid.push({ region, date, field: a.col % 2 === 0 ? 'before' : 'after', value });
     }
     if (valid.length === 0) {
-      onNotify?.('error', 'لا توجد خلايا قراءة قابلة للتطبيق؛ التعبئة في جدول القراءات أرقام فقط.');
+      onNotify?.('error', tr('لا توجد خلايا قراءة قابلة للتطبيق؛ التعبئة في جدول القراءات أرقام فقط.', 'No applicable reading cells. Only numbers can be entered in the readings grid.'));
       return;
     }
     setStored((prev) => {
@@ -336,7 +346,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     });
     onNotify?.(
       'success',
-      `${verb} ${valid.length} خلية قراءة في شهر ${monthKey} وحُفظت محلياً${invalid ? ` (تُخطي ${invalid} قيمة غير رقمية)` : ''}.`
+      tr(`${verb} ${valid.length} خلية قراءة في شهر ${monthKey} وحُفظت محلياً${invalid ? ` (تُخطي ${invalid} قيمة غير رقمية)` : ''}.`, `${verb} ${valid.length} reading cell(s) in ${monthKey} and saved locally${invalid ? ` (${invalid} non-numeric value(s) skipped)` : ''}.`)
     );
   };
 
@@ -351,9 +361,9 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           [monthKey]: { ...(prev.photos[monthKey] || {}), [region]: dataUrl },
         },
       }));
-      onNotify?.('success', `تم حفظ صورة قراءة «${region}».`);
+      onNotify?.('success', tr(`تم حفظ صورة قراءة «${region}».`, `Reading photo for “${region}” was saved.`));
     } catch (e) {
-      onNotify?.('error', e instanceof Error ? e.message : 'تعذر حفظ الصورة.');
+      onNotify?.('error', translateFlowmeterTemplateMessage(e instanceof Error ? e.message : 'تعذر حفظ الصورة.', language));
     }
   };
 
@@ -401,7 +411,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     setNewRegionMeterGroup('');
     onNotify?.(
       'success',
-      `تمت إضافة المكان «${result.changed[0]}» إلى القالب (${result.regions.length} مكاناً) وحُفظ.`
+      tr(`تمت إضافة المكان «${result.changed[0]}» إلى القالب (${result.regions.length} مكاناً) وحُفظ.`, `Added “${result.changed[0]}” to the template (${result.regions.length} locations) and saved.`)
     );
   };
 
@@ -443,12 +453,12 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       0
     );
     const ok = window.confirm(
-      `حذف ${result.changed.length} مكان من القالب مرة واحدة؟\n` +
+      `${tr('حذف', 'Delete')} ${result.changed.length} ${tr('مكان من القالب مرة واحدة؟', 'location(s) from the template at once?')}\n` +
         `${result.changed.join('، ')}\n\n` +
-        'ستختفي من النموذج والجدول الشهري والمؤشرات وتصدير Excel وملخص PDF. ' +
+        tr('ستختفي من النموذج والجدول الشهري والمؤشرات وتصدير Excel وملخص PDF. ', 'They will be hidden from the form, monthly grid, indicators, Excel export, and PDF summary. ') +
         (readings > 0
-          ? `قراءاتها المسجلة (${readings} قراءة في كل الشهور) وصورها لن تُحذف من التخزين؛ تبقى مخفية وتعود لو أعدت إضافة نفس الاسم.`
-          : 'لا توجد قراءات مسجلة لها.')
+          ? tr(`قراءاتها المسجلة (${readings} قراءة في كل الشهور) وصورها لن تُحذف من التخزين؛ تبقى مخفية وتعود لو أعدت إضافة نفس الاسم.`, `Their ${readings} saved reading(s) across all months and photos will remain in storage, hidden, and return if you add the same name again.`)
+          : tr('لا توجد قراءات مسجلة لها.', 'There are no saved readings for them.'))
     );
     if (!ok) return;
     applyRegionsChange(result.regions);
@@ -461,19 +471,19 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     setRegionEditErrors([]);
     onNotify?.(
       'success',
-      `تم حذف ${result.changed.length} مكان من القالب؛ بقي ${result.regions.length} مكاناً وحُفظ.`
+      tr(`تم حذف ${result.changed.length} مكان من القالب؛ بقي ${result.regions.length} مكاناً وحُفظ.`, `Removed ${result.changed.length} location(s) from the template; ${result.regions.length} remain. Saved.`)
     );
   };
 
   const restoreDefaultRegions = () => {
     const ok = window.confirm(
-      'استعادة الأماكن الافتراضية الـ37 كما في الملف المرجعي؟ ستختفي الأماكن التي أضفتها من القالب، وتبقى كل القراءات والصور محفوظة وتعود لو أعدت إضافة نفس الاسم.'
+      tr('استعادة الأماكن الافتراضية الـ37 كما في الملف المرجعي؟ ستختفي الأماكن التي أضفتها من القالب، وتبقى كل القراءات والصور محفوظة وتعود لو أعدت إضافة نفس الاسم.', 'Restore the 37 default locations from the reference file? Locations you added will be hidden; all readings and photos remain saved and return if you add the same name again.')
     );
     if (!ok) return;
     applyRegionsChange(resolveFlowmeterRegions(null));
     setSelectedRegionNames(new Set());
     setRegionEditErrors([]);
-    onNotify?.('success', 'تمت استعادة الأماكن الافتراضية الـ37 في القالب وحُفظت.');
+    onNotify?.('success', tr('تمت استعادة الأماكن الافتراضية الـ37 في القالب وحُفظت.', 'The 37 default locations were restored and saved.'));
   };
 
   const assignSelectedRegionsMeter = (meter: FlowmeterMeterKind) => {
@@ -489,19 +499,19 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     onNotify?.(
       'success',
       meter === 'shared'
-        ? `تم ربط ${result.changed.length} مكان بنفس الفلوميتر «${assignMeterGroup.trim()}» وحُفظ.`
+        ? tr(`تم ربط ${result.changed.length} مكان بنفس الفلوميتر «${assignMeterGroup.trim()}» وحُفظ.`, `Linked ${result.changed.length} location(s) to the shared flowmeter “${assignMeterGroup.trim()}” and saved.`)
         : meter === 'none'
-          ? `تم تعيين ${result.changed.length} مكان «لا يوجد فلوميتر» وحُفظ.`
-          : `تم تعيين فلوميتر خاص لـ${result.changed.length} مكان وحُفظ.`
+          ? tr(`تم تعيين ${result.changed.length} مكان «لا يوجد فلوميتر» وحُفظ.`, `Set ${result.changed.length} location(s) to “No flowmeter” and saved.`)
+          : tr(`تم تعيين فلوميتر خاص لـ${result.changed.length} مكان وحُفظ.`, `Assigned a dedicated flowmeter to ${result.changed.length} location(s) and saved.`)
     );
   };
 
   const meterBadge = (region: (typeof regions)[number]) =>
     region.meter === 'shared'
-      ? `نفس الفلوميتر: ${region.meterGroup}`
+      ? tr(`نفس الفلوميتر: ${region.meterGroup}`, `Shared flowmeter: ${region.meterGroup}`)
       : region.meter === 'none'
-        ? 'لا يوجد فلوميتر'
-        : 'فلوميتر خاص';
+        ? tr('لا يوجد فلوميتر', 'No flowmeter')
+        : tr('فلوميتر خاص', 'Dedicated flowmeter');
 
   /** ملخص PDF للعرض/التقديم: نافذة طباعة تحفظ PDF، أو تنزيل HTML عند تعذرها. */
   const handleExportPdfSummary = () => {
@@ -523,13 +533,13 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       });
       onNotify?.(
         'success',
-        'فُتح ملخص PDF للعرض؛ من نافذة الطباعة اختر «حفظ بصيغة PDF».'
+        tr('فُتح ملخص PDF للعرض؛ من نافذة الطباعة اختر «حفظ بصيغة PDF».', 'The PDF summary is open. Choose “Save as PDF” in the print dialog.')
       );
     } else {
-      triggerBlobDownload(blob, `ملخص-الفلوميتر-${monthKey}.html`);
+      triggerBlobDownload(blob, `${language === 'ar' ? 'ملخص-الفلوميتر' : 'flowmeter-summary'}-${monthKey}.html`);
       onNotify?.(
         'info',
-        'تعذر فتح نافذة الطباعة فنزّلت ملخص العرض كملف HTML؛ افتحه واطبعه أو احفظه PDF.'
+        tr('تعذر فتح نافذة الطباعة فنزّلت ملخص العرض كملف HTML؛ افتحه واطبعه أو احفظه PDF.', 'Could not open the print window, so the summary was downloaded as HTML. Open it to print or save as PDF.')
       );
     }
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -541,22 +551,24 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   useEffect(() => {
     const target = regions.find((r) => r.name === formRegion);
     const last =
-      target?.meter === 'shared'
+      !editingKey && target?.meter === 'shared'
         ? findSharedMeterLastReading(stored.data, regions, formRegion, formDate)
         : null;
-    if (!last || !target?.meterGroup) {
+    const previousAutomatic = autoBeforeValueRef.current;
+    const editedManually = beforeEditedManuallyRef.current;
+    const nextAutomatic = last?.after ?? null;
+    setFormBefore((prev) =>
+      resolveAutomaticBeforeReading(prev, previousAutomatic, nextAutomatic, editedManually)
+    );
+    if (!last || !target?.meterGroup || editedManually) {
       setAutoBeforeSource(null);
+      autoBeforeValueRef.current = null;
       return;
     }
     setAutoBeforeSource({ ...last, group: target.meterGroup });
-    setFormBefore((prev) =>
-      prev.trim() === '' || prev === autoBeforeValueRef.current
-        ? String(last.after)
-        : prev
-    );
     autoBeforeValueRef.current = String(last.after);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formRegion, formDate, stored.data, regions]);
+  }, [formRegion, formDate, stored.data, regions, editingKey]);
 
   const formQuantity =
     formBefore.trim() !== '' && formAfter.trim() !== '' &&
@@ -565,6 +577,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       : null;
 
   const clearForm = () => {
+    photoReadRequestRef.current += 1;
     setFormRegion('');
     setFormDate(todayIso);
     setFormBefore('');
@@ -572,33 +585,50 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     setFormPhoto(null);
     setFormPhotoTouched(false);
     setPhotoReadingState('idle');
+    setPhotoCandidates([]);
     autoAfterValueRef.current = null;
     setFormErrors([]);
     setEditingKey(null);
     setAutoBeforeSource(null);
     autoBeforeValueRef.current = null;
+    beforeEditedManuallyRef.current = false;
   };
 
   const handleFormPhoto = async (file: File | undefined) => {
     if (!file) return;
+    const allowCloud = confirmCloudOcrConsent(language === 'en');
+    const requestId = ++photoReadRequestRef.current;
+    setFormPhoto(null);
+    setFormPhotoTouched(true);
+    setPhotoCandidates([]);
+    setPhotoReadingState('reading');
     try {
-      setFormPhoto(await compressPhotoToDataUrl(file));
-      setFormPhotoTouched(true);
+      const compressedPhoto = await compressPhotoToDataUrl(file);
+      if (requestId !== photoReadRequestRef.current) return;
+      setFormPhoto(compressedPhoto);
     } catch (e) {
-      onNotify?.('error', e instanceof Error ? e.message : 'تعذر حفظ الصورة.');
+      if (requestId !== photoReadRequestRef.current) return;
+      setPhotoReadingState('unreadable');
+      onNotify?.('error', translateFlowmeterTemplateMessage(e instanceof Error ? e.message : 'تعذر حفظ الصورة.', language));
       return;
     }
     // اقرأ القراءة من الصورة نفسها وعبّي «بعد» تلقائيًا إن قُرئت
     // بثقة — لا نكتب فوق قيمة كتبها يوسف بيده، ولا تعبئة عند الغموض.
-    setPhotoReadingState('reading');
     const beforeNum = formBefore.trim() !== '' && Number.isFinite(Number(formBefore))
       ? Number(formBefore) : null;
-    const { value } = await readFlowmeterPhoto(file, beforeNum).catch(() => ({ value: null }));
+    const { value, candidates } = await readFlowmeterPhoto(file, beforeNum, { allowCloud })
+      .catch(() => ({ value: null, candidates: [] }));
+    if (requestId !== photoReadRequestRef.current) return;
     if (value === null) {
-      setPhotoReadingState('unreadable');
-      onNotify?.('info', 'أُرفقت الصورة، لكن لم أستطع قراءة الرقم منها بثقة — اكتب قراءة «بعد» يدويًا.');
+      const safeCandidates = candidates.filter((candidate) => Number.isFinite(candidate) && candidate > 0);
+      setPhotoCandidates(safeCandidates);
+      setPhotoReadingState(safeCandidates.length > 0 ? 'ambiguous' : 'unreadable');
+      onNotify?.('info', safeCandidates.length > 0
+        ? tr('ظهرت قراءات محتملة غير مؤكدة من الصورة — اختر الرقم المطابق أو اكتب القراءة يدويًا.', 'The photo contains possible, unconfirmed readings. Choose the matching number or enter the reading manually.')
+        : tr('أُرفقت الصورة، لكن لم أستطع قراءة الرقم منها — اكتب قراءة «بعد» يدويًا.', 'The photo was attached, but its reading could not be recognized. Enter the “After” reading manually.'));
       return;
     }
+    setPhotoCandidates([]);
     let filled = false;
     setFormAfter((prev) => {
       if (prev.trim() === '' || prev === autoAfterValueRef.current) {
@@ -610,11 +640,20 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     if (filled) {
       autoAfterValueRef.current = String(value);
       setPhotoReadingState('filled');
-      onNotify?.('success', `قُرئت القراءة من الصورة وعُبّئت في «بعد»: ${value} — راجعها وعدّلها إن لزم ثم اضغط حفظ.`);
+      onNotify?.('success', tr(`قُرئت القراءة من الصورة وعُبّئت في «بعد»: ${value} — راجعها وعدّلها إن لزم ثم اضغط حفظ.`, `Reading ${value} was recognized and filled into “After”. Review or edit it, then save.`));
     } else {
       setPhotoReadingState('idle');
-      onNotify?.('info', `قرأت من الصورة ${value}، لكن «بعد» مكتوب يدويًا فلم أغيّره.`);
+      onNotify?.('info', tr(`قرأت من الصورة ${value}، لكن «بعد» مكتوب يدويًا فلم أغيّره.`, `Recognized ${value} from the photo, but left “After” unchanged because it was entered manually.`));
     }
+  };
+
+  const selectPhotoCandidate = (candidate: number) => {
+    if (!photoCandidates.includes(candidate)) return;
+    setFormAfter(String(candidate));
+    autoAfterValueRef.current = null;
+    setPhotoCandidates([]);
+    setPhotoReadingState('selected');
+    onNotify?.('info', tr(`اخترت القراءة المحتملة ${candidate}؛ راجعها قبل الحفظ.`, `Selected possible reading ${candidate}; review it before saving.`));
   };
 
   const handleSaveReading = (e: React.FormEvent) => {
@@ -630,7 +669,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     const isSameEditing = editingKey === `${formRegion}|${formDate}`;
     if (existing && (existing.before !== null || existing.after !== null) && !isSameEditing) {
       const ok = window.confirm(
-        `توجد قراءة مسجلة لمنطقة «${formRegion}» بتاريخ ${formDate} (قبل: ${existing.before ?? '—'}، بعد: ${existing.after ?? '—'}). هل تريد استبدالها بالقراءة الجديدة؟`
+        tr(`توجد قراءة مسجلة لمنطقة «${formRegion}» بتاريخ ${formDate} (قبل: ${existing.before ?? '—'}، بعد: ${existing.after ?? '—'}). هل تريد استبدالها بالقراءة الجديدة؟`, `A reading is already saved for “${formRegion}” on ${formDate} (Before: ${existing.before ?? '—'}, After: ${existing.after ?? '—'}). Replace it with the new reading?`)
       );
       if (!ok) return;
     }
@@ -652,12 +691,19 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     setYear(Number(formDate.slice(0, 4)));
     setMonth(Number(formDate.slice(5, 7)));
     onNotify?.('success', isSameEditing
-      ? `تم تحديث قراءة «${formRegion}» بتاريخ ${formDate}.`
-      : `تم حفظ قراءة «${formRegion}» بتاريخ ${formDate} — الكمية ${formQuantity ?? '—'}.`);
+      ? tr(`تم تحديث قراءة «${formRegion}» بتاريخ ${formDate}.`, `Updated the reading for “${formRegion}” on ${formDate}.`)
+      : tr(`تم حفظ قراءة «${formRegion}» بتاريخ ${formDate} — الكمية ${formQuantity ?? '—'}.`, `Saved the reading for “${formRegion}” on ${formDate} — quantity ${formQuantity ?? '—'}.`));
     clearForm();
   };
 
   const editReading = (region: string, date: string, before: number | null, after: number | null) => {
+    photoReadRequestRef.current += 1;
+    setPhotoCandidates([]);
+    setPhotoReadingState('idle');
+    autoAfterValueRef.current = null;
+    beforeEditedManuallyRef.current = true;
+    autoBeforeValueRef.current = null;
+    setAutoBeforeSource(null);
     setFormRegion(region);
     setFormDate(date);
     setFormBefore(before === null ? '' : String(before));
@@ -670,13 +716,13 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   };
 
   const deleteReading = (region: string, date: string) => {
-    if (!window.confirm(`حذف قراءة «${region}» بتاريخ ${date}؟ سيتم حذفها من الجدول الشهري والمؤشرات والتصدير.`)) return;
+    if (!window.confirm(tr(`حذف قراءة «${region}» بتاريخ ${date}؟ سيتم حذفها من الجدول الشهري والمؤشرات والتصدير.`, `Delete the reading for “${region}” on ${date}? It will be removed from the monthly grid, indicators, and exports.`))) return;
     setStored((prev) => ({
       ...prev,
       data: { ...prev.data, [monthKey]: deleteFlowmeterReading(prev.data[monthKey] || {}, region, date) },
     }));
     if (editingKey === `${region}|${date}`) clearForm();
-    onNotify?.('success', `تم حذف قراءة «${region}» بتاريخ ${date}.`);
+    onNotify?.('success', tr(`تم حذف قراءة «${region}» بتاريخ ${date}.`, `Deleted the reading for “${region}” on ${date}.`));
   };
 
   const allReadings = listFlowmeterReadings(data).filter((r) => activeRegionNames.has(r.region));
@@ -742,9 +788,9 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const deleteSelectedReadings = () => {
     if (selectedReadings.length === 0) return;
     const ok = window.confirm(
-      `حذف ${selectedReadings.length} قراءة محددة من شهر ${monthKey} نهائياً؟\n` +
-        `إجمالي كمياتها ${selectedQuantityTotal.toLocaleString('en-US')}. ` +
-        'ستُحذف من الجدول الشهري والمؤشرات والتصدير، وتبقى صور المناطق كما هي.'
+      `${tr('حذف', 'Permanently delete')} ${selectedReadings.length} ${tr('قراءة محددة من شهر', 'selected reading(s) from')} ${monthKey}?\n` +
+        `${tr('إجمالي كمياتها', 'Their total quantity is')} ${selectedQuantityTotal.toLocaleString('en-US')}. ` +
+        tr('ستُحذف من الجدول الشهري والمؤشرات والتصدير، وتبقى صور المناطق كما هي.', 'They will be removed from the monthly grid, indicators, and exports; location photos will remain unchanged.')
     );
     if (!ok) return;
     const targets = selectedReadings.map((r) => ({ region: r.region, date: r.date }));
@@ -758,7 +804,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     if (editingKey && selectedReadingKeys.has(editingKey)) clearForm();
     setSelectedReadingKeys(new Set());
     setBulkEditOpen(false);
-    onNotify?.('success', `تم حذف ${targets.length} قراءة محددة من شهر ${monthKey}.`);
+    onNotify?.('success', tr(`تم حذف ${targets.length} قراءة محددة من شهر ${monthKey}.`, `Deleted ${targets.length} selected reading(s) from ${monthKey}.`));
   };
 
   const applyBulkEdit = () => {
@@ -791,7 +837,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     setBulkEditOpen(false);
     onNotify?.(
       'success',
-      `تم تعديل ${result.updated} قراءة محددة في شهر ${monthKey} وتحديث الكميات والمؤشرات والتصدير.`
+      tr(`تم تعديل ${result.updated} قراءة محددة في شهر ${monthKey} وتحديث الكميات والمؤشرات والتصدير.`, `Updated ${result.updated} selected reading(s) in ${monthKey}, including quantities, indicators, and exports.`)
     );
   };
 
@@ -802,14 +848,14 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     try {
       const result = await parseFlowmeterExcelFile(file, regions);
       if (!result.ok) {
-        onNotify?.('error', result.error);
+        onNotify?.('error', translateFlowmeterImportMessage(result.error, language));
         return;
       }
       setImportFileName(file.name);
       setImportMode('merge');
       setImportPreview(result.preview);
     } catch {
-      onNotify?.('error', 'تعذر استيراد ملف Excel؛ تأكد أنه من نفس نوع ملف قراءة الفلوميتر + الكمية.');
+      onNotify?.('error', tr('تعذر استيراد ملف Excel؛ تأكد أنه من نفس نوع ملف قراءة الفلوميتر + الكمية.', 'Could not import the Excel file. Make sure it matches the “Flowmeter Reading + Quantity” workbook format.'));
     } finally {
       setImporting(false);
     }
@@ -827,7 +873,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     if (!importPreview) return;
     if (importMode === 'replace' && importExistingCount > 0) {
       const ok = window.confirm(
-        `استبدال شهر ${importPreview.monthKey} بالكامل سيحذف ${importExistingCount} قراءة مسجلة حالياً (${importExistingCount - importExistingPartialCount} كاملة${importExistingPartialCount > 0 ? ` و${importExistingPartialCount} ناقصة` : ''}) ويضع قراءات الملف مكانها. هل أنت متأكد؟`
+        tr(`استبدال شهر ${importPreview.monthKey} بالكامل سيحذف ${importExistingCount} قراءة مسجلة حالياً (${importExistingCount - importExistingPartialCount} كاملة${importExistingPartialCount > 0 ? ` و${importExistingPartialCount} ناقصة` : ''}) ويضع قراءات الملف مكانها. هل أنت متأكد؟`, `Replacing all of ${importPreview.monthKey} will delete ${importExistingCount} currently saved reading(s) (${importExistingCount - importExistingPartialCount} complete${importExistingPartialCount > 0 ? ` and ${importExistingPartialCount} partial` : ''}) and use the file's readings instead. Are you sure?`)
       );
       if (!ok) return;
     }
@@ -844,7 +890,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     setImportPreview(null);
     onNotify?.(
       'success',
-      `تم الاستيراد الذكي من «${importFileName}»: ${preview.readingsCount} قراءة كاملة${preview.partialCount ? ` و${preview.partialCount} ناقصة` : ''} لـ${preview.matchedRegions.length} منطقة في شهر ${preview.monthKey}، إجمالي الكمية ${preview.totalQuantity.toLocaleString('en-US')}.`
+      tr(`تم الاستيراد الذكي من «${importFileName}»: ${preview.readingsCount} قراءة كاملة${preview.partialCount ? ` و${preview.partialCount} ناقصة` : ''} لـ${preview.matchedRegions.length} منطقة في شهر ${preview.monthKey}، إجمالي الكمية ${preview.totalQuantity.toLocaleString('en-US')}.`, `Smart-imported “${importFileName}”: ${preview.readingsCount} complete${preview.partialCount ? ` and ${preview.partialCount} partial` : ''} reading(s) for ${preview.matchedRegions.length} location(s) in ${preview.monthKey}; total quantity ${preview.totalQuantity.toLocaleString('en-US')}.`)
     );
   };
 
@@ -859,15 +905,18 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         photos,
         previousData: stored.data[previousMonthKey(year, month).key],
         previousDates: monthDayDates(previousMonthKey(year, month).year, previousMonthKey(year, month).month),
+        language,
         styleConfig: adaptExcelStyleForTemplate(excelStyle, {
-          name: 'قراءة الفلوميتر + الكمية',
-          labels: ['المنطقة / المدينة', 'قبل', 'بعد', 'الكمية', 'TOTAL', 'صورة القراءة', 'المؤشرات والتحليل', ...regions.map((r) => r.name)],
+          name: tr('قراءة الفلوميتر + الكمية', 'Flowmeter Reading + Quantity'),
+          labels: language === 'ar'
+            ? ['المنطقة / المدينة', 'قبل', 'بعد', 'الكمية', 'الإجمالي', 'صورة القراءة', 'المؤشرات والتحليل', ...regions.map((r) => r.name)]
+            : ['Location / City', 'Before', 'After', 'Quantity', 'Total', 'Reading photo', 'Indicators & Analysis', ...regions.map((r) => r.name)],
         }),
       });
-      triggerBlobDownload(blob, `قراءة-الفلوميتر-والكمية-${monthKey}.xlsx`);
-      onNotify?.('success', 'تم تصدير Excel بصيغ حية ومؤشرات وصور القراءة المضمّنة.');
+      triggerBlobDownload(blob, `${language === 'ar' ? 'قراءة-الفلوميتر-والكمية' : 'flowmeter-reading-quantity'}-${monthKey}.xlsx`);
+      onNotify?.('success', tr('تم تصدير Excel بصيغ حية ومؤشرات وصور القراءة المضمّنة.', 'Excel exported with live formulas, indicators, and embedded reading photos.'));
     } catch {
-      onNotify?.('error', 'تعذر تصدير Excel.');
+      onNotify?.('error', tr('تعذر تصدير Excel.', 'Could not export Excel.'));
     } finally {
       setExporting(false);
     }
@@ -892,7 +941,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [stored.data, monthKey, regions]
   );
-  const insights = useMemo(() => buildFlowmeterInsights(analysis), [analysis]);
+  const insights = useMemo(() => buildFlowmeterInsights(analysis, language), [analysis, language]);
   const fmtNum = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
   const chartTick = { fill: '#94a3b8', fontSize: 11 };
   const chartTooltipStyle = {
@@ -907,34 +956,34 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   );
   const summaryCards: Array<{ label: string; value: string; hint: string; danger?: boolean }> = [
     {
-      label: 'إجمالي كمية الشهر',
+      label: tr('إجمالي كمية الشهر', 'Monthly quantity total'),
       value: fmtNum(analysis.total),
       hint:
         analysis.partialReadingsCount > 0
-          ? `${analysis.readingsCount} قراءة كاملة + ${analysis.partialReadingsCount} ناقصة (بلا كمية) = ${analysis.readingsCount + analysis.partialReadingsCount} إجمالاً`
-          : `${analysis.readingsCount} قراءة كاملة`,
+          ? tr(`${analysis.readingsCount} قراءة كاملة + ${analysis.partialReadingsCount} ناقصة (بلا كمية) = ${analysis.readingsCount + analysis.partialReadingsCount} إجمالاً`, `${analysis.readingsCount} complete + ${analysis.partialReadingsCount} partial (no quantity) = ${analysis.readingsCount + analysis.partialReadingsCount} total`)
+          : tr(`${analysis.readingsCount} قراءة كاملة`, `${analysis.readingsCount} complete reading(s)`),
     },
-    { label: 'المتوسط اليومي', value: fmtNum(analysis.dailyAverage), hint: `على ${analysis.filledDaysCount} يوم معبأ` },
+    { label: tr('المتوسط اليومي', 'Daily average'), value: fmtNum(analysis.dailyAverage), hint: tr(`على ${analysis.filledDaysCount} يوم معبأ`, `Across ${analysis.filledDaysCount} filled day(s)`) },
     {
-      label: 'أعلى منطقة',
+      label: tr('أعلى منطقة', 'Top location'),
       value: analysis.topRegion ? analysis.topRegion.name : '—',
-      hint: analysis.topRegion ? `${fmtNum(analysis.topRegion.total)} (${fmtNum(analysis.topRegion.sharePercent)}% من الإجمالي)` : 'لا توجد قراءات بعد',
+      hint: analysis.topRegion ? `${fmtNum(analysis.topRegion.total)} (${fmtNum(analysis.topRegion.sharePercent)}% ${tr('من الإجمالي', 'of total')})` : tr('لا توجد قراءات بعد', 'No readings yet'),
     },
-    { label: 'نسبة اكتمال التعبئة', value: `${analysis.completionPercent}%`, hint: 'من المناطق ذات الفلوميتر × أيام الشهر' },
-    { label: 'المناطق المعبأة', value: `${analysis.filledRegions}/${analysis.regionsCount}`, hint: `${analysis.unfilledRegions.length} منطقة لم تُعبأ` },
+    { label: tr('نسبة اكتمال التعبئة', 'Entry completion'), value: `${analysis.completionPercent}%`, hint: tr('من المناطق ذات الفلوميتر × أيام الشهر', 'Metered locations × days in the month') },
+    { label: tr('المناطق المعبأة', 'Locations with entries'), value: `${analysis.filledRegions}/${analysis.regionsCount}`, hint: tr(`${analysis.unfilledRegions.length} منطقة لم تُعبأ`, `${analysis.unfilledRegions.length} location(s) without entries`) },
     {
-      label: 'قراءات سالبة / شاذة',
+      label: tr('قراءات سالبة / شاذة', 'Negative / unusual readings'),
       value: `${analysis.negatives.length} / ${analysis.spikes.length}`,
-      hint: 'سالبة (بعد < قبل) / قفزات فوق متوسط المنطقة',
+      hint: tr('سالبة (بعد < قبل) / قفزات فوق متوسط المنطقة', 'Negative (After < Before) / spikes above location average'),
       danger: analysis.negatives.length + analysis.spikes.length > 0,
     },
   ];
 
   return (
-    <div data-testid="flowmeter-monthly-view" className="space-y-4">
+    <div data-testid="flowmeter-monthly-view" className="space-y-4" dir={dir} lang={language}>
       <div className="glass-surface rounded-2xl p-4 flex flex-wrap items-end gap-3">
         <div className="space-y-1">
-          <label className="block text-[11px] font-bold">الشهر</label>
+          <label className="block text-[11px] font-bold">{tr('الشهر', 'Month')}</label>
           <select
             data-testid="flowmeter-month-select"
             value={month}
@@ -947,7 +996,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           </select>
         </div>
         <div className="space-y-1">
-          <label className="block text-[11px] font-bold">السنة</label>
+          <label className="block text-[11px] font-bold">{tr('السنة', 'Year')}</label>
           <input
             data-testid="flowmeter-year-input"
             type="number"
@@ -959,7 +1008,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           />
         </div>
         <div className="text-xs font-bold">
-          {dates.length} يوم · {regions.length} منطقة · TOTAL:{' '}
+          {dates.length} {tr('يوم', 'days')} · {regions.length} {tr('منطقة', 'regions')} · TOTAL:{' '}
           <span className="font-mono-num text-emerald-700 dark:text-emerald-300">{grandTotal.toLocaleString('en-US')}</span>
         </div>
         <input
@@ -967,7 +1016,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           type="file"
           accept=".xlsx,.xls"
           className="hidden"
-          aria-label="ملف Excel للاستيراد الذكي"
+          aria-label={tr('ملف Excel للاستيراد الذكي', 'Excel file for smart import')}
           onChange={(e) => { void handleImportFile(e.target.files?.[0]); e.target.value = ''; }}
         />
         <button
@@ -978,7 +1027,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           className="ms-auto inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/50 bg-emerald-500/10 px-4 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 disabled:opacity-50"
         >
           <Upload className="w-3.5 h-3.5" />
-          <span>{importing ? 'جاري قراءة الملف…' : 'استيراد ذكي من Excel'}</span>
+          <span>{importing ? tr('جاري قراءة الملف…', 'Reading file…') : tr('استيراد ذكي من Excel', 'Smart Excel import')}</span>
         </button>
         <button
           type="button"
@@ -988,7 +1037,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>{exporting ? 'جاري التصدير…' : 'تصدير Excel'}</span>
+          <span>{exporting ? tr('جاري التصدير…', 'Exporting…') : tr('تصدير Excel', 'Export Excel')}</span>
         </button>
         <button
           type="button"
@@ -997,7 +1046,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-700 dark:text-rose-300"
         >
           <FileText className="w-3.5 h-3.5" />
-          <span>ملخص PDF للعرض</span>
+          <span>{tr('ملخص PDF للعرض', 'PDF summary')}</span>
         </button>
         <button
           type="button"
@@ -1006,10 +1055,10 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/50 bg-violet-500/10 px-4 py-2 text-xs font-bold text-violet-700 dark:text-violet-300"
         >
           <MapPin className="w-3.5 h-3.5" />
-          <span>{showRegionsManager ? 'إخفاء إدارة الأماكن' : `إدارة الأماكن (${regions.length})`}</span>
+          <span>{showRegionsManager ? tr('إخفاء إدارة الأماكن', 'Hide region manager') : `${tr('إدارة الأماكن', 'Manage regions')} (${regions.length})`}</span>
         </button>
         <p className="w-full text-[11px] text-slate-500 dark:text-slate-400">
-          سجّل القراءة من النموذج بالأسفل (منطقة، قراءة قبل/بعد، كمية، صورة قراءة)، أو من الجدول الشهري الواسع، أو ارفع ملف Excel قراءة من نفس نوع الملف المرجعي وسيستورده «الاستيراد الذكي» بعد معاينة. الكمية تُحسب تلقائياً (بعد − قبل)، وصورة القراءة تُضغط وتُحفظ محلياً وتُضمّن في Excel.
+          {tr('سجّل القراءة من النموذج بالأسفل (منطقة، قراءة قبل/بعد، كمية، صورة قراءة)، أو من الجدول الشهري الواسع، أو ارفع ملف Excel قراءة من نفس نوع الملف المرجعي وسيستورده «الاستيراد الذكي» بعد معاينة. الكمية تُحسب تلقائياً (بعد − قبل)، وصورة القراءة تُضغط وتُحفظ محلياً وتُضمّن في Excel.', 'Enter readings in the form below (region, before/after values, quantity, and photo), use the monthly grid, or upload a compatible Excel workbook for preview and smart import. Quantity is calculated automatically (after − before); reading photos are compressed, saved locally, and included in Excel exports.')}
         </p>
       </div>
 
@@ -1019,27 +1068,27 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         <div data-testid="flowmeter-regions-manager" className="glass-surface rounded-2xl p-4 space-y-3 border border-violet-500/40">
           <div className="flex flex-wrap items-center gap-2">
             <MapPin className="w-4 h-4 text-violet-600 dark:text-violet-400" aria-hidden="true" />
-            <div className="text-sm font-bold">أماكن القالب — المناطق / المدن ({regions.length})</div>
+            <div className="text-sm font-bold">{tr(`أماكن القالب — المناطق / المدن (${regions.length})`, `Template locations — regions / cities (${regions.length})`)}</div>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              حدّد عدة أماكن بمربع الاختيار (Shift+نقرة لنطاق) واحذفهم مرة واحدة، أو أضف مكاناً جديداً.
-              حذف المكان يخفيه من القالب والتصدير ولا يحذف قراءاته وصوره من التخزين.
+              {tr('حدّد عدة أماكن بمربع الاختيار (Shift+نقرة لنطاق) واحذفهم مرة واحدة، أو أضف مكاناً جديداً.', 'Select multiple locations with the checkboxes (Shift-click for a range) and delete them at once, or add a new location.')}
+              {tr('حذف المكان يخفيه من القالب والتصدير ولا يحذف قراءاته وصوره من التخزين.', 'Deleting a location hides it from the template and exports but does not delete its readings or photos from storage.')}
             </span>
           </div>
 
           <div className="flex flex-wrap items-end gap-2">
             <label className="space-y-1 text-[11px] font-bold">
-              <span>اسم المكان الجديد *</span>
+              <span>{tr('اسم المكان الجديد *', 'New location name *')}</span>
               <input
                 data-testid="flowmeter-new-region-name"
                 value={newRegionName}
                 onChange={(e) => setNewRegionName(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddRegion(); } }}
-                placeholder="مثال: حي النرجس"
+                placeholder={tr('مثال: حي النرجس', 'e.g. Al Narjis District')}
                 className="block w-52 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
               />
             </label>
             <label className="space-y-1 text-[11px] font-bold">
-              <span>CITY (اختياري)</span>
+              <span>{tr('المدينة (اختياري)', 'City (optional)')}</span>
               <input
                 data-testid="flowmeter-new-region-city"
                 dir="ltr"
@@ -1051,27 +1100,27 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               />
             </label>
             <label className="space-y-1 text-[11px] font-bold">
-              <span>الفلوميتر</span>
+              <span>{tr('الفلوميتر', 'Flowmeter')}</span>
               <select
                 data-testid="flowmeter-new-region-meter"
                 value={newRegionMeter}
                 onChange={(e) => setNewRegionMeter(e.target.value as FlowmeterMeterKind)}
                 className="block rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
               >
-                <option value="own">له فلوميتره</option>
-                <option value="shared">نفس الفلوميتر (مشترك)</option>
-                <option value="none">لا يوجد فلوميتر</option>
+                <option value="own">{tr('له فلوميتره', 'Dedicated flowmeter')}</option>
+                <option value="shared">{tr('نفس الفلوميتر (مشترك)', 'Shared flowmeter')}</option>
+                <option value="none">{tr('لا يوجد فلوميتر', 'No flowmeter')}</option>
               </select>
             </label>
             {newRegionMeter === 'shared' && (
               <label className="space-y-1 text-[11px] font-bold">
-                <span>مجموعة الفلوميتر المشترك *</span>
+                <span>{tr('مجموعة الفلوميتر المشترك *', 'Shared flowmeter group *')}</span>
                 <input
                   data-testid="flowmeter-new-region-meter-group"
                   list="flowmeter-meter-groups"
                   value={newRegionMeterGroup}
                   onChange={(e) => setNewRegionMeterGroup(e.target.value)}
-                  placeholder="اختر مجموعة أو اكتب اسماً جديداً"
+                  placeholder={tr('اختر مجموعة أو اكتب اسماً جديداً', 'Choose a group or enter a new name')}
                   className="block w-52 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
                 />
               </label>
@@ -1087,7 +1136,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               onClick={handleAddRegion}
               className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white"
             >
-              <Plus className="w-4 h-4" /> إضافة مكان
+              <Plus className="w-4 h-4" /> {tr('إضافة مكان', 'Add location')}
             </button>
             {stored.regions && (
               <button
@@ -1096,13 +1145,13 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                 onClick={restoreDefaultRegions}
                 className="rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-bold"
               >
-                استعادة الأماكن الافتراضية (37)
+                {tr('استعادة الأماكن الافتراضية (37)', 'Restore default locations (37)')}
               </button>
             )}
           </div>
           {regionEditErrors.length > 0 && (
             <ul role="alert" className="space-y-1 text-[11px] font-bold text-rose-600 dark:text-rose-300">
-              {regionEditErrors.map((err) => <li key={err}>{err}</li>)}
+              {regionEditErrors.map((err) => <li key={err}>{translateFlowmeterTemplateMessage(err, language)}</li>)}
             </ul>
           )}
 
@@ -1113,12 +1162,12 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               onClick={() => setSelectedRegionNames(new Set(regions.map((r) => r.name)))}
               className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-bold"
             >
-              تحديد كل الأماكن ({regions.length})
+              {tr(`تحديد كل الأماكن (${regions.length})`, `Select all locations (${regions.length})`)}
             </button>
             {selectedRegionNames.size > 0 && (
               <>
                 <span data-testid="flowmeter-regions-selected-count" className="font-bold text-violet-700 dark:text-violet-300">
-                  محدد: {selectedRegionNames.size} مكان
+                  {tr(`محدد: ${selectedRegionNames.size} مكان`, `Selected: ${selectedRegionNames.size} location(s)`)}
                 </span>
                 <button
                   type="button"
@@ -1126,7 +1175,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   onClick={() => deleteRegionsWithConfirm([...selectedRegionNames])}
                   className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/10 px-2.5 py-1 font-bold text-rose-700 dark:text-rose-300"
                 >
-                  <Trash2 className="w-3 h-3" /> حذف الأماكن المحددة مرة واحدة ({selectedRegionNames.size})
+                  <Trash2 className="w-3 h-3" /> {tr(`حذف الأماكن المحددة مرة واحدة (${selectedRegionNames.size})`, `Delete selected locations (${selectedRegionNames.size})`)}
                 </button>
                 <span className="inline-flex flex-wrap items-center gap-1.5">
                   <input
@@ -1134,7 +1183,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     list="flowmeter-meter-groups"
                     value={assignMeterGroup}
                     onChange={(e) => setAssignMeterGroup(e.target.value)}
-                    placeholder="اسم مجموعة الفلوميتر المشترك"
+                    placeholder={tr('اسم مجموعة الفلوميتر المشترك', 'Shared flowmeter group name')}
                     className="w-52 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-bold"
                   />
                   <button
@@ -1143,7 +1192,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     onClick={() => assignSelectedRegionsMeter('shared')}
                     className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 font-bold text-sky-700 dark:text-sky-300"
                   >
-                    ربط المحدد بنفس الفلوميتر
+                    {tr('ربط المحدد بنفس الفلوميتر', 'Link selected to shared flowmeter')}
                   </button>
                   <button
                     type="button"
@@ -1151,7 +1200,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     onClick={() => assignSelectedRegionsMeter('own')}
                     className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-bold"
                   >
-                    فلوميتر خاص لكل محدد
+                    {tr('فلوميتر خاص لكل محدد', 'Dedicated flowmeter for each selected location')}
                   </button>
                   <button
                     type="button"
@@ -1159,7 +1208,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     onClick={() => assignSelectedRegionsMeter('none')}
                     className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-2.5 py-1 font-bold text-amber-700 dark:text-amber-300"
                   >
-                    لا يوجد فلوميتر للمحدد
+                    {tr('لا يوجد فلوميتر للمحدد', 'Set selected locations to no flowmeter')}
                   </button>
                 </span>
                 <button
@@ -1168,7 +1217,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   onClick={() => setSelectedRegionNames(new Set())}
                   className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-bold"
                 >
-                  إلغاء التحديد
+                  {tr('إلغاء التحديد', 'Clear selection')}
                 </button>
               </>
             )}
@@ -1190,7 +1239,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   <input
                     type="checkbox"
                     data-testid={`flowmeter-region-select-${region.name}`}
-                    aria-label={`تحديد مكان ${region.name}`}
+                    aria-label={tr(`تحديد مكان ${region.name}`, `Select location ${region.name}`)}
                     checked={isSelected}
                     onClick={(e) => toggleRegionSelection(regionIndex, e.shiftKey)}
                     onChange={() => undefined}
@@ -1199,14 +1248,14 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-bold">{region.name}</span>
                     <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">
-                      {region.city ? `${region.city} · ` : ''}{count} قراءة مسجلة · {meterBadge(region)}
+                      {region.city ? `${region.city} · ` : ''}{tr(`${count} قراءة مسجلة`, `${count} saved reading(s)`)} · {meterBadge(region)}
                     </span>
                   </span>
                   <button
                     type="button"
                     data-testid={`flowmeter-region-delete-${region.name}`}
-                    aria-label={`حذف مكان ${region.name}`}
-                    title={`حذف مكان «${region.name}» من القالب`}
+                    aria-label={tr(`حذف مكان ${region.name}`, `Delete location ${region.name}`)}
+                    title={tr(`حذف مكان «${region.name}» من القالب`, `Remove “${region.name}” from the template`)}
                     onClick={() => deleteRegionsWithConfirm([region.name])}
                     className="shrink-0 rounded-lg border border-rose-400/50 bg-rose-500/10 p-1.5 text-rose-700 dark:text-rose-300"
                   >
@@ -1224,25 +1273,25 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         <div data-testid="flowmeter-import-preview" className="glass-surface rounded-2xl p-4 space-y-3 border border-emerald-500/40">
           <div className="flex flex-wrap items-center gap-2">
             <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-            <div className="text-sm font-bold">معاينة الاستيراد الذكي — {importFileName}</div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">ورقة «{importPreview.sheetName}» · لم يُحفظ شيء بعد</span>
+              <div className="text-sm font-bold">{tr('معاينة الاستيراد الذكي —', 'Smart import preview —')} <span dir="auto">{importFileName}</span></div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">{tr('ورقة', 'Sheet')} «<span dir="auto">{importPreview.sheetName}</span>» · {tr('لم يُحفظ شيء بعد', 'Nothing has been saved yet')}</span>
             <button
               type="button"
               data-testid="flowmeter-import-cancel-btn"
               onClick={() => setImportPreview(null)}
               className="ms-auto inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-[11px] font-bold"
             >
-              <X className="w-3.5 h-3.5" /> إلغاء دون تغيير
+              <X className="w-3.5 h-3.5" /> {tr('إلغاء دون تغيير', 'Cancel without changes')}
             </button>
           </div>
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 text-center">
             {[
-              ['الشهر المكتشف', importPreview.monthKey],
-              ['المناطق المطابقة', `${importPreview.matchedRegions.length}/${regions.length}`],
-              ['أيام القراءات', String(importPreview.daysCount)],
-              ['قراءات كاملة', String(importPreview.readingsCount)],
-              ['قراءات ناقصة / سالبة', `${importPreview.partialCount} / ${importPreview.negativeCount}`],
-              ['إجمالي الكمية', importPreview.totalQuantity.toLocaleString('en-US')],
+              [tr('الشهر المكتشف', 'Detected month'), importPreview.monthKey],
+              [tr('المناطق المطابقة', 'Matched locations'), `${importPreview.matchedRegions.length}/${regions.length}`],
+              [tr('أيام القراءات', 'Reading days'), String(importPreview.daysCount)],
+              [tr('قراءات كاملة', 'Complete readings'), String(importPreview.readingsCount)],
+              [tr('قراءات ناقصة / سالبة', 'Partial / negative readings'), `${importPreview.partialCount} / ${importPreview.negativeCount}`],
+              [tr('إجمالي الكمية', 'Total quantity'), importPreview.totalQuantity.toLocaleString('en-US')],
             ].map(([label, value]) => (
               <div key={label} className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/60 p-3 space-y-1">
                 <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">{label}</div>
@@ -1252,30 +1301,30 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           </div>
           {importPreview.unmatchedRegions.length > 0 && (
             <p className="text-xs text-amber-700 dark:text-amber-300">
-              مناطق في الملف لم تطابق مناطق القالب ولن تُستورد ({importPreview.unmatchedRegions.length}): {importPreview.unmatchedRegions.join('، ')}
+              {tr(`مناطق في الملف لم تطابق مناطق القالب ولن تُستورد (${importPreview.unmatchedRegions.length}): ${importPreview.unmatchedRegions.join('، ')}`, `Locations in the file that do not match the template and will not be imported (${importPreview.unmatchedRegions.length}): ${importPreview.unmatchedRegions.join(', ')}`)}
             </p>
           )}
           {importPreview.warnings.map((warning) => (
             <p key={warning} className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
-              <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" aria-hidden="true" /> {warning}
+              <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" aria-hidden="true" /> {translateFlowmeterImportMessage(warning, language)}
             </p>
           ))}
           {importExistingCount > 0 ? (
             <fieldset className="space-y-2">
               <legend className="text-xs font-bold">
-                توجد {importExistingCount} قراءة مسجلة حالياً في شهر {importPreview.monthKey} ({importExistingCount - importExistingPartialCount} كاملة{importExistingPartialCount > 0 ? ` و${importExistingPartialCount} ناقصة` : ''})؛ اختر طريقة الاستيراد:
+                {tr(`توجد ${importExistingCount} قراءة مسجلة حالياً في شهر ${importPreview.monthKey} (${importExistingCount - importExistingPartialCount} كاملة${importExistingPartialCount > 0 ? ` و${importExistingPartialCount} ناقصة` : ''})؛ اختر طريقة الاستيراد:`, `${importExistingCount} reading(s) are already saved for ${importPreview.monthKey} (${importExistingCount - importExistingPartialCount} complete${importExistingPartialCount > 0 ? ` and ${importExistingPartialCount} partial` : ''}). Choose an import method:`)}
               </legend>
               <label className="flex items-start gap-2 text-xs cursor-pointer">
                 <input type="radio" name="flowmeter-import-mode" value="merge" checked={importMode === 'merge'} onChange={() => setImportMode('merge')} className="mt-0.5" />
-                <span><b>دمج (موصى به):</b> قراءات الملف تحدّث نفس المنطقة/اليوم، وباقي قراءاتك الحالية تبقى كما هي.</span>
+                <span><b>{tr('دمج (موصى به):', 'Merge (recommended):')}</b> {tr('قراءات الملف تحدّث نفس المنطقة/اليوم، وباقي قراءاتك الحالية تبقى كما هي.', 'File readings update the same location/day; all other existing readings remain unchanged.')}</span>
               </label>
               <label className="flex items-start gap-2 text-xs cursor-pointer">
                 <input type="radio" name="flowmeter-import-mode" value="replace" checked={importMode === 'replace'} onChange={() => setImportMode('replace')} className="mt-0.5" />
-                <span><b>استبدال الشهر كله:</b> حذف قراءات الشهر الحالية ووضع قراءات الملف مكانها (سيُطلب تأكيد إضافي).</span>
+                <span><b>{tr('استبدال الشهر كله:', 'Replace entire month:')}</b> {tr('حذف قراءات الشهر الحالية ووضع قراءات الملف مكانها (سيُطلب تأكيد إضافي).', 'Delete the current month’s readings and replace them with the file’s readings (an additional confirmation will be required).')}</span>
               </label>
             </fieldset>
           ) : (
-            <p className="text-xs text-slate-500 dark:text-slate-400">لا توجد قراءات حالية في شهر {importPreview.monthKey}؛ ستُضاف قراءات الملف مباشرة عند التأكيد.</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">{tr(`لا توجد قراءات حالية في شهر ${importPreview.monthKey}؛ ستُضاف قراءات الملف مباشرة عند التأكيد.`, `There are no current readings for ${importPreview.monthKey}; the file readings will be added when you confirm.`)}</p>
           )}
           <div className="flex flex-wrap gap-2">
             <button
@@ -1284,14 +1333,14 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               onClick={confirmImport}
               className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-bold text-white"
             >
-              <Upload className="w-4 h-4" /> تأكيد الاستيراد
+              <Upload className="w-4 h-4" /> {tr('تأكيد الاستيراد', 'Confirm import')}
             </button>
             <button
               type="button"
               onClick={() => setImportPreview(null)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-bold"
             >
-              إلغاء
+              {tr('إلغاء', 'Cancel')}
             </button>
           </div>
         </div>
@@ -1308,10 +1357,10 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           <div className="min-w-0">
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <Droplets className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-              <span>{editingKey ? 'تعديل قراءة الفلوميتر' : 'نموذج تسجيل قراءة جديدة'}</span>
+              <span>{editingKey ? tr('تعديل قراءة الفلوميتر', 'Edit flowmeter reading') : tr('نموذج تسجيل قراءة جديدة', 'New reading form')}</span>
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              عبّئ المنطقة والتاريخ وقراءتي قبل وبعد، والكمية تُحسب تلقائياً · الحقول المعلّمة بـ (*) إلزامية
+              {tr('عبّئ المنطقة والتاريخ وقراءتي قبل وبعد، والكمية تُحسب تلقائياً · الحقول المعلّمة بـ (*) إلزامية', 'Enter the location, date, and Before/After readings. Quantity is calculated automatically · fields marked (*) are required')}
             </p>
           </div>
           <div
@@ -1322,11 +1371,11 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                 : 'glass-subtle border-sky-400/40 text-slate-800 dark:text-slate-100'
             }`}
           >
-            الكمية:
+            {tr('الكمية:', 'Quantity:')}
             <span className="font-mono-num text-sm">{formQuantity ?? '—'}</span>
             {formQuantity !== null && formQuantity < 0 && (
               <span className="inline-flex items-center gap-1 text-[10px]">
-                <AlertTriangle className="w-3.5 h-3.5" /> كمية سالبة — راجع القراءتين
+                <AlertTriangle className="w-3.5 h-3.5" /> {tr('كمية سالبة — راجع القراءتين', 'Negative quantity — review both readings')}
               </span>
             )}
           </div>
@@ -1334,25 +1383,25 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
 
         {formErrors.length > 0 && (
           <div role="alert" className="mb-4 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 px-4 py-3 text-xs text-red-800 dark:text-red-200 space-y-1">
-            {formErrors.map((err) => <div key={err}>• {err}</div>)}
+            {formErrors.map((err) => <div key={err}>• {translateFlowmeterTemplateMessage(err, language)}</div>)}
           </div>
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="space-y-1">
-            <label htmlFor="flowmeter-form-region" className="block text-[11px] font-bold">المنطقة / المدينة *</label>
+            <label htmlFor="flowmeter-form-region" className="block text-[11px] font-bold">{tr('المنطقة / المدينة *', 'Location / city *')}</label>
             <SuggestionInput
               id="flowmeter-form-region"
               testId="flowmeter-form-region"
               suggestions={regionSuggestions}
               value={formRegion}
               onValueChange={(v) => setFormRegion(v)}
-              placeholder="ابحث أو اختر المنطقة"
+              placeholder={tr('ابحث أو اختر المنطقة', 'Search or choose a location')}
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
             />
           </div>
           <div className="space-y-1">
-            <label htmlFor="flowmeter-form-date" className="block text-[11px] font-bold">تاريخ القراءة *</label>
+            <label htmlFor="flowmeter-form-date" className="block text-[11px] font-bold">{tr('تاريخ القراءة *', 'Reading date *')}</label>
             <input
               id="flowmeter-form-date"
               data-testid="flowmeter-form-date"
@@ -1363,7 +1412,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             />
           </div>
           <div className="space-y-1">
-            <label htmlFor="flowmeter-form-before" className="block text-[11px] font-bold">قراءة قبل *</label>
+            <label htmlFor="flowmeter-form-before" className="block text-[11px] font-bold">{tr('قراءة قبل *', 'Before reading *')}</label>
             <SuggestionInput
               id="flowmeter-form-before"
               testId="flowmeter-form-before"
@@ -1372,13 +1421,18 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               step="any"
               dir="ltr"
               value={formBefore}
-              onValueChange={(v) => setFormBefore(v)}
+              onValueChange={(v) => {
+                beforeEditedManuallyRef.current = true;
+                autoBeforeValueRef.current = null;
+                setAutoBeforeSource(null);
+                setFormBefore(v);
+              }}
               placeholder="0"
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold font-mono-num text-center"
             />
           </div>
           <div className="space-y-1">
-            <label htmlFor="flowmeter-form-after" className="block text-[11px] font-bold">قراءة بعد *</label>
+            <label htmlFor="flowmeter-form-after" className="block text-[11px] font-bold">{tr('قراءة بعد *', 'After reading *')}</label>
             <SuggestionInput
               id="flowmeter-form-after"
               testId="flowmeter-form-after"
@@ -1399,19 +1453,17 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             data-testid="flowmeter-auto-before-hint"
             className="mt-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[11px] font-bold text-sky-800 dark:text-sky-200"
           >
-            «قبل» مأخوذ تلقائياً من آخر قراءة على نفس الفلوميتر «{autoBeforeSource.group}»:
-            «{autoBeforeSource.region}» بتاريخ {autoBeforeSource.date} كانت «بعد» ={' '}
-            {autoBeforeSource.after.toLocaleString('en-US')} — تقدر تعدّله يدوياً لو احتجت.
+            {tr(`«قبل» مأخوذ تلقائياً من آخر قراءة على نفس الفلوميتر «${autoBeforeSource.group}»: «${autoBeforeSource.region}» بتاريخ ${autoBeforeSource.date} كانت «بعد» = ${autoBeforeSource.after.toLocaleString('en-US')} — تقدر تعدّله يدوياً لو احتجت.`, `“Before” is taken automatically from the latest reading on shared flowmeter “${autoBeforeSource.group}”: “${autoBeforeSource.region}” on ${autoBeforeSource.date} had “After” = ${autoBeforeSource.after.toLocaleString('en-US')} — you can edit it manually if needed.`)}
           </p>
         )}
         {regions.find((r) => r.name === formRegion)?.meter === 'none' && (
           <p className="mt-2 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-[11px] font-bold text-amber-800 dark:text-amber-200">
-            هذا المكان «لا يوجد فلوميتر»؛ أدخل قراءتي قبل وبعد يدوياً.
+            {tr('هذا المكان «لا يوجد فلوميتر»؛ أدخل قراءتي قبل وبعد يدوياً.', 'This location has no flowmeter; enter the Before and After readings manually.')}
           </p>
         )}
         {(beforeSuggestions.length > 0 || afterSuggestions.length > 0) && (
           <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-            أثناء الكتابة في «قبل/بعد» تظهر قراءات سابقة فعلية لمنطقة «{formRegion}» كاقتراحات للاختيار منها.
+            {tr(`أثناء الكتابة في «قبل/بعد» تظهر قراءات سابقة فعلية لمنطقة «${formRegion}» كاقتراحات للاختيار منها.`, `As you type in “Before/After”, previous actual readings for “${formRegion}” appear as suggestions.`)}
           </p>
         )}
         <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -1420,19 +1472,25 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             type="file"
             accept="image/*"
             className="hidden"
-            aria-label="صورة القراءة"
+            aria-label={tr('صورة القراءة', 'Reading photo')}
             onChange={(e) => { void handleFormPhoto(e.target.files?.[0]); e.target.value = ''; }}
           />
           {formPhoto ? (
             <span className="inline-flex items-center gap-2">
-              <img src={formPhoto} alt="صورة القراءة" className="w-14 h-14 object-cover rounded-xl border border-slate-200 dark:border-slate-700" />
+              <img src={formPhoto} alt={tr('صورة القراءة', 'Reading photo')} className="w-14 h-14 object-cover rounded-xl border border-slate-200 dark:border-slate-700" />
               <button
                 type="button"
                 data-testid="flowmeter-form-photo-remove"
-                onClick={() => { setFormPhoto(null); setFormPhotoTouched(true); setPhotoReadingState('idle'); }}
+                onClick={() => {
+                  photoReadRequestRef.current += 1;
+                  setFormPhoto(null);
+                  setFormPhotoTouched(true);
+                  setPhotoCandidates([]);
+                  setPhotoReadingState('idle');
+                }}
                 className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 dark:text-rose-300"
               >
-                <Trash2 className="w-3.5 h-3.5" /> حذف الصورة
+                <Trash2 className="w-3.5 h-3.5" /> {tr('حذف الصورة', 'Remove photo')}
               </button>
             </span>
           ) : (
@@ -1442,28 +1500,66 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               onClick={() => formPhotoInput.current?.click()}
               className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-bold text-sky-700 dark:text-sky-300"
             >
-              <Camera className="w-4 h-4" /> إرفاق صورة القراءة
+              <Camera className="w-4 h-4" /> {tr('إرفاق صورة القراءة', 'Attach reading photo')}
             </button>
           )}
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            الكمية = بعد − قبل وتظهر فوراً بالأعلى. إن وُجدت قراءة لنفس المنطقة واليوم سنطلب تأكيدك قبل استبدالها.
+            {tr('الكمية = بعد − قبل وتظهر فوراً بالأعلى. إن وُجدت قراءة لنفس المنطقة واليوم سنطلب تأكيدك قبل استبدالها.', 'Quantity = After − Before and appears above immediately. If a reading already exists for this location and date, you will be asked to confirm before replacing it.')}
           </span>
           {photoReadingState === 'reading' && (
             <span data-testid="flowmeter-photo-reading" className="text-[11px] font-bold text-sky-700 dark:text-sky-300">
-              جارٍ قراءة الرقم من صورة الفلوميتر…
+              {tr('جارٍ قراءة الرقم من صورة الفلوميتر…', 'Reading the number from the flowmeter photo…')}
             </span>
           )}
           {photoReadingState === 'filled' && (
             <span data-testid="flowmeter-photo-filled" className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-              عُبّئت قراءة «بعد» من الصورة — قابلة للتعديل قبل الحفظ.
+              {tr('عُبّئت قراءة «بعد» من الصورة — قابلة للتعديل قبل الحفظ.', 'The “After” reading was filled from the photo — you can edit it before saving.')}
+            </span>
+          )}
+          {photoReadingState === 'selected' && (
+            <span data-testid="flowmeter-photo-selected" className="text-[11px] font-bold text-sky-700 dark:text-sky-300">
+              {tr('اخترت قراءة محتملة — راجع «بعد» قبل الحفظ.', 'A possible reading was selected — review “After” before saving.')}
             </span>
           )}
           {photoReadingState === 'unreadable' && (
             <span data-testid="flowmeter-photo-unreadable" className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
-              لم تُقرأ القراءة من الصورة بثقة — اكتبها يدويًا.
+              {tr('لم تظهر قراءة قابلة للاستخدام — اكتب قراءة «بعد» يدويًا.', 'No usable reading was found — enter “After” manually.')}
             </span>
           )}
         </div>
+        {photoReadingState === 'ambiguous' && photoCandidates.length > 0 && (
+          <div data-testid="flowmeter-photo-candidates" className="mt-3 rounded-xl border border-amber-500/50 bg-amber-500/10 p-3">
+            <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
+              {tr('قراءات محتملة غير مؤكدة — طابق الرقم مع الصورة واختره، أو اكتب القراءة يدويًا في «بعد»:', 'Possible unconfirmed readings — match a number to the photo and select it, or enter “After” manually:')}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {photoCandidates.map((candidate) => (
+                <button
+                  key={candidate}
+                  type="button"
+                  data-testid={`flowmeter-photo-candidate-${candidate}`}
+                  aria-label={tr(`اختيار القراءة المحتملة ${candidate}`, `Select possible reading ${candidate}`)}
+                  onClick={() => selectPhotoCandidate(candidate)}
+                  className="rounded-lg border border-amber-600/50 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-bold font-mono-num text-amber-900 dark:text-amber-100 hover:bg-amber-100 dark:hover:bg-amber-900/40"
+                >
+                  {candidate}
+                </button>
+              ))}
+              <button
+                type="button"
+                data-testid="flowmeter-photo-manual-btn"
+                onClick={() => {
+                  setPhotoCandidates([]);
+                  setPhotoReadingState('idle');
+                  document.getElementById('flowmeter-form-after')?.focus();
+                }}
+                className="rounded-lg border border-slate-400/50 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200"
+              >
+                {tr('سأكتبها يدويًا', 'I will enter it manually')}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <button
@@ -1472,7 +1568,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-bold text-white"
           >
             <Save className="w-4 h-4" />
-            <span>{editingKey ? 'حفظ التعديل' : 'حفظ القراءة'}</span>
+            <span>{editingKey ? tr('حفظ التعديل', 'Save changes') : tr('حفظ القراءة', 'Save reading')}</span>
           </button>
           <button
             type="button"
@@ -1480,7 +1576,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             onClick={clearForm}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-bold"
           >
-            <Eraser className="w-4 h-4" /> إفراغ الحقول
+            <Eraser className="w-4 h-4" /> {tr('إفراغ الحقول', 'Clear fields')}
           </button>
         </div>
       </form>
@@ -1489,9 +1585,9 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       <div data-testid="flowmeter-readings-list" className="glass-surface rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="text-xs font-bold">
-            القراءات المسجلة — {monthKey} ({allReadings.length} إجمالاً: {completeReadingsCount} كاملة
-            {partialReadingsCount > 0 ? ` + ${partialReadingsCount} ناقصة بلا كمية` : ''})
-            {readingsSearch.trim() ? ` · يعرض ${readings.length} مطابقة للبحث` : showAllReadings ? ' · يعرض الكل' : ` · يعرض آخر ${readings.length} مضافة`}
+            {tr('القراءات المسجلة —', 'Saved readings —')} {monthKey} ({allReadings.length} {tr('إجمالاً:', 'total:')} {completeReadingsCount} {tr('كاملة', 'complete')}
+            {partialReadingsCount > 0 ? ` + ${partialReadingsCount} ${tr('ناقصة بلا كمية', 'partial without quantity')}` : ''})
+            {readingsSearch.trim() ? tr(` · يعرض ${readings.length} مطابقة للبحث`, ` · showing ${readings.length} search match(es)`) : showAllReadings ? tr(' · يعرض الكل', ' · showing all') : tr(` · يعرض آخر ${readings.length} مضافة`, ` · showing the latest ${readings.length} added`)}
           </div>
           <label className="ms-auto inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5">
             <Search className="w-3.5 h-3.5 text-slate-400" />
@@ -1499,7 +1595,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               data-testid="flowmeter-readings-search"
               value={readingsSearch}
               onChange={(e) => setReadingsSearch(e.target.value)}
-              placeholder="بحث بالمنطقة أو التاريخ"
+              placeholder={tr('بحث بالمنطقة أو التاريخ', 'Search by location or date')}
               className="bg-transparent text-xs font-bold outline-none w-44"
             />
           </label>
@@ -1510,14 +1606,14 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               onClick={() => setShowAllReadings((v) => !v)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold"
             >
-              {showAllReadings ? 'عرض آخر 5 فقط' : `إظهار الكل (${allReadings.length})`}
+              {showAllReadings ? tr('عرض آخر 5 فقط', 'Show latest 5 only') : tr(`إظهار الكل (${allReadings.length})`, `Show all (${allReadings.length})`)}
             </button>
           )}
         </div>
         {allReadings.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <span className="text-slate-500 dark:text-slate-400">
-              حدّد قراءات بمربع الاختيار (Shift+نقرة لنطاق) ثم احذفها أو عدّلها معاً.
+              {tr('حدّد قراءات بمربع الاختيار (Shift+نقرة لنطاق) ثم احذفها أو عدّلها معاً.', 'Select readings with the checkboxes (Shift-click for a range), then delete or edit them together.')}
             </span>
             <button
               type="button"
@@ -1525,12 +1621,12 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               onClick={() => selectReadings(searchedReadings)}
               className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-bold"
             >
-              تحديد الكل{readingsSearch.trim() ? ' (نتائج البحث)' : ''} ({searchedReadings.length})
+              {tr(`تحديد الكل${readingsSearch.trim() ? ' (نتائج البحث)' : ''} (${searchedReadings.length})`, `Select all${readingsSearch.trim() ? ' (search results)' : ''} (${searchedReadings.length})`)}
             </button>
             {selectedReadings.length > 0 && (
               <>
                 <span data-testid="flowmeter-readings-selected-count" className="font-bold text-sky-700 dark:text-sky-300">
-                  محدد: {selectedReadings.length} قراءة · إجمالي الكمية {selectedQuantityTotal.toLocaleString('en-US')}
+                  {tr(`محدد: ${selectedReadings.length} قراءة · إجمالي الكمية ${selectedQuantityTotal.toLocaleString('en-US')}`, `Selected: ${selectedReadings.length} reading(s) · Total quantity ${selectedQuantityTotal.toLocaleString('en-US')}`)}
                 </span>
                 <button
                   type="button"
@@ -1538,7 +1634,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   onClick={() => { setBulkEditOpen((v) => !v); setBulkEditErrors([]); }}
                   className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 font-bold text-sky-700 dark:text-sky-300"
                 >
-                  <Pencil className="w-3 h-3" /> تعديل المحدد معاً
+                  <Pencil className="w-3 h-3" /> {tr('تعديل المحدد معاً', 'Edit selected together')}
                 </button>
                 <button
                   type="button"
@@ -1546,7 +1642,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   onClick={deleteSelectedReadings}
                   className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/10 px-2.5 py-1 font-bold text-rose-700 dark:text-rose-300"
                 >
-                  <Trash2 className="w-3 h-3" /> حذف المحدد ({selectedReadings.length})
+                  <Trash2 className="w-3 h-3" /> {tr(`حذف المحدد (${selectedReadings.length})`, `Delete selected (${selectedReadings.length})`)}
                 </button>
                 <button
                   type="button"
@@ -1554,7 +1650,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   onClick={() => { setSelectedReadingKeys(new Set()); setBulkEditOpen(false); }}
                   className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-bold"
                 >
-                  إلغاء التحديد
+                  {tr('إلغاء التحديد', 'Clear selection')}
                 </button>
               </>
             )}
@@ -1563,13 +1659,13 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         <Collapsible open={bulkEditOpen && selectedReadings.length > 0}>
           <div data-testid="flowmeter-bulk-edit-panel" className="rounded-xl border border-sky-500/40 bg-sky-500/5 p-3 space-y-3">
             <div className="text-xs font-bold">
-              تعديل {selectedReadings.length} قراءة محددة معاً — اختر لكل حقل: بدون تغيير، أو تعيين قيمة للكل، أو زيادة/نقصان بمقدار (رقم سالب للنقصان)
+              {tr(`تعديل ${selectedReadings.length} قراءة محددة معاً — اختر لكل حقل: بدون تغيير، أو تعيين قيمة للكل، أو زيادة/نقصان بمقدار (رقم سالب للنقصان)`, `Edit ${selectedReadings.length} selected reading(s) together — for each field, keep unchanged, set one value for all, or increase/decrease by an amount (use a negative number to decrease)`)}
             </div>
             <div className="grid gap-2 sm:grid-cols-3">
               {([
-                { label: 'قبل', mode: bulkBeforeMode, setMode: setBulkBeforeMode, value: bulkBeforeValue, setValue: setBulkBeforeValue, testId: 'before' },
-                { label: 'بعد', mode: bulkAfterMode, setMode: setBulkAfterMode, value: bulkAfterValue, setValue: setBulkAfterValue, testId: 'after' },
-                { label: 'الكمية (يُضبط «بعد» عليها)', mode: bulkQuantityMode, setMode: setBulkQuantityMode, value: bulkQuantityValue, setValue: setBulkQuantityValue, testId: 'quantity' },
+                { label: tr('قبل', 'Before'), mode: bulkBeforeMode, setMode: setBulkBeforeMode, value: bulkBeforeValue, setValue: setBulkBeforeValue, testId: 'before' },
+                { label: tr('بعد', 'After'), mode: bulkAfterMode, setMode: setBulkAfterMode, value: bulkAfterValue, setValue: setBulkAfterValue, testId: 'after' },
+                { label: tr('الكمية (يُضبط «بعد» عليها)', 'Quantity (sets “After”)'), mode: bulkQuantityMode, setMode: setBulkQuantityMode, value: bulkQuantityValue, setValue: setBulkQuantityValue, testId: 'quantity' },
               ] as const).map((f) => (
                 <label key={f.testId} className="space-y-1 text-[11px] font-bold">
                   <span>{f.label}</span>
@@ -1580,9 +1676,9 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                       onChange={(e) => f.setMode(e.target.value as 'keep' | 'set' | 'delta')}
                       className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5"
                     >
-                      <option value="keep">بدون تغيير</option>
-                      <option value="set">تعيين قيمة للكل</option>
-                      <option value="delta">زيادة / نقصان بمقدار</option>
+                      <option value="keep">{tr('بدون تغيير', 'Keep unchanged')}</option>
+                      <option value="set">{tr('تعيين قيمة للكل', 'Set one value for all')}</option>
+                      <option value="delta">{tr('زيادة / نقصان بمقدار', 'Increase / decrease by')}</option>
                     </select>
                     <input
                       data-testid={`flowmeter-bulk-${f.testId}-value`}
@@ -1591,7 +1687,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                       disabled={f.mode === 'keep'}
                       value={f.value}
                       onChange={(e) => f.setValue(e.target.value)}
-                      placeholder="القيمة"
+                      placeholder={tr('القيمة', 'Value')}
                       className="w-24 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 disabled:opacity-40"
                     />
                   </span>
@@ -1600,7 +1696,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             </div>
             {bulkEditErrors.length > 0 && (
               <ul className="space-y-1 text-[11px] font-bold text-rose-600 dark:text-rose-300">
-                {bulkEditErrors.map((err) => <li key={err}>{err}</li>)}
+                {bulkEditErrors.map((err) => <li key={err}>{translateFlowmeterTemplateMessage(err, language)}</li>)}
               </ul>
             )}
             <div className="flex flex-wrap gap-2">
@@ -1610,21 +1706,21 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                 onClick={applyBulkEdit}
                 className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white"
               >
-                <Save className="w-3.5 h-3.5" /> تطبيق على {selectedReadings.length} قراءة
+                <Save className="w-3.5 h-3.5" /> {tr(`تطبيق على ${selectedReadings.length} قراءة`, `Apply to ${selectedReadings.length} reading(s)`)}
               </button>
               <button
                 type="button"
                 onClick={() => setBulkEditOpen(false)}
                 className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-bold"
               >
-                إلغاء
+                {tr('إلغاء', 'Cancel')}
               </button>
             </div>
           </div>
         </Collapsible>
         {readings.length === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            لا توجد قراءات مسجلة في هذا الشهر بعد. سجّل أول قراءة من النموذج بالأعلى.
+            {tr('لا توجد قراءات مسجلة في هذا الشهر بعد. سجّل أول قراءة من النموذج بالأعلى.', 'No readings are saved for this month yet. Add the first reading using the form above.')}
           </p>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
@@ -1635,7 +1731,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     <input
                       type="checkbox"
                       data-testid="flowmeter-readings-select-visible"
-                      aria-label="تحديد كل القراءات المعروضة"
+                      aria-label={tr('تحديد كل القراءات المعروضة', 'Select all displayed readings')}
                       checked={allVisibleSelected}
                       onChange={(e) => {
                         if (e.target.checked) {
@@ -1654,7 +1750,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                       className="h-4 w-4 accent-sky-600"
                     />
                   </th>
-                  {['المنطقة', 'التاريخ', 'قبل', 'بعد', 'الكمية', 'صورة القراءة', 'إجراءات'].map((h) => (
+                  {[tr('المنطقة', 'Location'), tr('التاريخ', 'Date'), tr('قبل', 'Before'), tr('بعد', 'After'), tr('الكمية', 'Quantity'), tr('صورة القراءة', 'Reading photo'), tr('إجراءات', 'Actions')].map((h) => (
                     <th key={h} className="px-3 py-2 border border-slate-700 text-start whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
@@ -1669,7 +1765,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                       <input
                         type="checkbox"
                         data-testid={`flowmeter-reading-select-${r.region}-${r.date}`}
-                        aria-label={`تحديد قراءة ${r.region} بتاريخ ${r.date}`}
+                        aria-label={tr(`تحديد قراءة ${r.region} بتاريخ ${r.date}`, `Select reading for ${r.region} on ${r.date}`)}
                         checked={isSelected}
                         onClick={(e) => toggleReadingSelection(readingIndex, e.shiftKey)}
                         onChange={() => undefined}
@@ -1683,7 +1779,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     <td className={`px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num font-bold ${r.quantity !== null && r.quantity < 0 ? 'text-rose-600' : 'text-sky-700 dark:text-sky-300'}`}>{r.quantity ?? '—'}</td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800">
                       {photos[r.region] ? (
-                        <img src={photos[r.region]} alt={`صورة قراءة ${r.region}`} className="w-10 h-10 object-cover rounded" />
+                        <img src={photos[r.region]} alt={tr(`صورة قراءة ${r.region}`, `Reading photo for ${r.region}`)} className="w-10 h-10 object-cover rounded" />
                       ) : '—'}
                     </td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 whitespace-nowrap">
@@ -1693,7 +1789,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                         onClick={() => editReading(r.region, r.date, r.before, r.after)}
                         className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-bold text-sky-700 dark:text-sky-300 me-1"
                       >
-                        <Pencil className="w-3 h-3" /> تعديل
+                        <Pencil className="w-3 h-3" /> {tr('تعديل', 'Edit')}
                       </button>
                       <button
                         type="button"
@@ -1701,7 +1797,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                         onClick={() => deleteReading(r.region, r.date)}
                         className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/10 px-2 py-1 text-[10px] font-bold text-rose-700 dark:text-rose-300"
                       >
-                        <Trash2 className="w-3 h-3" /> حذف
+                        <Trash2 className="w-3 h-3" /> {tr('حذف', 'Delete')}
                       </button>
                     </td>
                   </tr>
@@ -1719,23 +1815,23 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         onClick={() => setShowMonthlyTable((v) => !v)}
         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-bold"
       >
-        {showMonthlyTable ? 'إخفاء الجدول الشهري الواسع' : 'عرض الجدول الشهري الواسع (معاينة شهرية)'}
+        {showMonthlyTable ? tr('إخفاء الجدول الشهري الواسع', 'Hide full monthly grid') : tr('عرض الجدول الشهري الواسع (معاينة شهرية)', 'Show full monthly grid (monthly overview)')}
       </button>
 
       <Collapsible open={showMonthlyTable}>
       <>
       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-        تحديد متعدد في الجدول الشهري: Ctrl+نقرة لإضافة خلايا قراءة، Shift+نقرة لنطاق، نقرة على اسم
-        المنطقة لتحديد صفها كاملاً، وعلى «قبل/بعد» أو التاريخ لتحديد العمود — ثم نسخ/تعبئة/لصق/مسح بتأكيد.
+        {tr('تحديد متعدد في الجدول الشهري: Ctrl+نقرة لإضافة خلايا قراءة، Shift+نقرة لنطاق، نقرة على اسم', 'Select multiple cells in the monthly grid: Ctrl-click to add reading cells, Shift-click for a range, click a location name')}
+        {tr('المنطقة لتحديد صفها كاملاً، وعلى «قبل/بعد» أو التاريخ لتحديد العمود — ثم نسخ/تعبئة/لصق/مسح بتأكيد.', 'to select its whole row, or “Before/After” or a date to select a column — then copy, fill, paste, or clear with confirmation.')}
       </p>
       <CellSelectionBar
         count={cellSelection.size}
-        unitLabel="خلية قراءة"
-        fillPlaceholder="رقم التعبئة / الصق أرقاماً"
+        unitLabel={tr('خلية قراءة', 'reading cell')}
+        fillPlaceholder={tr('رقم التعبئة / الصق أرقاماً', 'Enter a number / paste numbers')}
         onCopy={() => {
           const tsv = selectionToTsv(cellSelection, flowCellValue);
           void copyTextToClipboard(tsv).then((ok) =>
-            onNotify?.(ok ? 'success' : 'error', ok ? `تم نسخ ${cellSelection.size} خلية قراءة (TSV).` : 'تعذر النسخ.')
+            onNotify?.(ok ? 'success' : 'error', ok ? tr(`تم نسخ ${cellSelection.size} خلية قراءة (TSV).`, `Copied ${cellSelection.size} reading cell(s) (TSV).`) : tr('تعذر النسخ.', 'Could not copy.'))
           );
         }}
         onFill={(value) => {
@@ -1743,7 +1839,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           if (coords.length === 0) return;
           const grid = parseClipboardGrid(value);
           if (grid.length === 1 && grid[0].length === 1) {
-            applyFlowCellValues(coords.map((c) => ({ ...c, raw: grid[0][0] })), 'تمت تعبئة');
+            applyFlowCellValues(coords.map((c) => ({ ...c, raw: grid[0][0] })), tr('تمت تعبئة', 'Filled'));
           } else {
             const anchor = coords[0];
             const assignments: Array<{ row: number; col: number; raw: string }> = [];
@@ -1752,11 +1848,11 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                 assignments.push({ row: anchor.row + dr, col: anchor.col + dc, raw })
               )
             );
-            applyFlowCellValues(assignments, 'تم لصق');
+            applyFlowCellValues(assignments, tr('تم لصق', 'Pasted'));
           }
         }}
         onClearCells={() =>
-          applyFlowCellValues(selectionCoords(cellSelection).map((c) => ({ ...c, raw: '' })), 'تم مسح')
+          applyFlowCellValues(selectionCoords(cellSelection).map((c) => ({ ...c, raw: '' })), tr('تم مسح', 'Cleared'))
         }
         onDeselect={() => setCellSelection(new Set())}
       />
@@ -1768,7 +1864,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                 <button
                   type="button"
                   data-testid="flowmeter-select-all-cells-btn"
-                  title="تحديد كل خلايا القراءات في الشهر"
+                  title={tr('تحديد كل خلايا القراءات في الشهر', 'Select all reading cells in the month')}
                   onClick={() =>
                     setCellSelection(
                       cellsToSelection(allCells(regions.length, dates.length * 2))
@@ -1779,12 +1875,12 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   CITY ☐
                 </button>
               </th>
-              <th rowSpan={2} className="px-3 py-2 border border-slate-700 sticky start-[9rem] bg-slate-800 z-30">اسم المدينة/ قرية</th>
+              <th rowSpan={2} className="px-3 py-2 border border-slate-700 sticky start-[9rem] bg-slate-800 z-30">{tr('اسم المدينة/ قرية', 'City / village name')}</th>
               {dates.map((d, dateIdx) => (
                 <th key={d} colSpan={3} className="px-2 py-1.5 border border-slate-700 text-center font-mono-num">
                   <button
                     type="button"
-                    title={`تحديد عمودي قبل/بعد ليوم ${d} لكل المناطق`}
+                    title={tr(`تحديد عمودي قبل/بعد ليوم ${d} لكل المناطق`, `Select the Before/After columns for day ${d} across all locations`)}
                     onClick={() =>
                       setCellSelection(
                         cellsToSelection([
@@ -1799,8 +1895,8 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   </button>
                 </th>
               ))}
-              <th rowSpan={2} className="px-3 py-2 border border-slate-700">TOTAL</th>
-              <th rowSpan={2} className="px-3 py-2 border border-slate-700">صورة القراءة</th>
+              <th rowSpan={2} className="px-3 py-2 border border-slate-700">{tr('الإجمالي', 'TOTAL')}</th>
+              <th rowSpan={2} className="px-3 py-2 border border-slate-700">{tr('صورة القراءة', 'Reading photo')}</th>
             </tr>
             <tr>
               {dates.map((d, dateIdx) => (
@@ -1809,7 +1905,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     <th key={label} className="px-2 py-1 border border-slate-700">
                       <button
                         type="button"
-                        title={`تحديد عمود «${label}» ليوم ${d} لكل المناطق`}
+                        title={tr(`تحديد عمود «${label}» ليوم ${d} لكل المناطق`, `Select the “${label === 'قبل' ? 'Before' : 'After'}” column for day ${d} across all locations`)}
                         onClick={() =>
                           setCellSelection(
                             cellsToSelection(
@@ -1819,11 +1915,11 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                         }
                         className="hover:underline"
                       >
-                        {label}
+                        {tr(label, label === 'قبل' ? 'Before' : 'After')}
                       </button>
                     </th>
                   ))}
-                  <th className="px-2 py-1 border border-slate-700">الكمية</th>
+                  <th className="px-2 py-1 border border-slate-700">{tr('الكمية', 'Quantity')}</th>
                 </React.Fragment>
               ))}
             </tr>
@@ -1839,7 +1935,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     <button
                       type="button"
                       data-testid={`flowmeter-select-region-row-${regionIdx}`}
-                      title={`تحديد كل قراءات منطقة «${region.name}» في الشهر`}
+                      title={tr(`تحديد كل قراءات منطقة «${region.name}» في الشهر`, `Select all readings for “${region.name}” this month`)}
                       onClick={() =>
                         setCellSelection(cellsToSelection(rowCells(regionIdx, dates.length * 2)))
                       }
@@ -1869,7 +1965,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                               type="number"
                               step="any"
                               dir="ltr"
-                              aria-label={`${field === 'before' ? 'قبل' : 'بعد'} ${region.name} ${date}`}
+                              aria-label={`${field === 'before' ? tr('قبل', 'Before') : tr('بعد', 'After')} ${region.name} ${date}`}
                               defaultValue={entry?.[field] ?? ''}
                               key={`${monthKey}|${region.name}|${date}|${field}|${entry?.[field] ?? ''}`}
                               onBlur={(e) => setEntry(region.name, date, field, e.currentTarget.value)}
@@ -1894,7 +1990,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                       type="file"
                       accept="image/*"
                       className="hidden"
-                      aria-label={`صورة قراءة ${region.name}`}
+                      aria-label={tr(`صورة قراءة ${region.name}`, `Reading photo for ${region.name}`)}
                       onChange={(e) => {
                         void setPhoto(region.name, e.target.files?.[0]);
                         e.target.value = '';
@@ -1902,8 +1998,8 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     />
                     {photo ? (
                       <span className="inline-flex items-center gap-1">
-                        <img src={photo} alt={`صورة قراءة ${region.name}`} className="w-10 h-10 object-cover rounded" />
-                        <button type="button" aria-label={`حذف صورة ${region.name}`} onClick={() => removePhoto(region.name)} className="p-1 text-rose-500">
+                        <img src={photo} alt={tr(`صورة قراءة ${region.name}`, `Reading photo for ${region.name}`)} className="w-10 h-10 object-cover rounded" />
+                        <button type="button" aria-label={tr(`حذف صورة ${region.name}`, `Delete photo for ${region.name}`)} onClick={() => removePhoto(region.name)} className="p-1 text-rose-500">
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </span>
@@ -1914,7 +2010,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                         onClick={() => fileInputs.current[region.name]?.click()}
                         className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-bold text-sky-700 dark:text-sky-300"
                       >
-                        <Camera className="w-3.5 h-3.5" /> رفع صورة
+                        <Camera className="w-3.5 h-3.5" /> {tr('رفع صورة', 'Upload photo')}
                       </button>
                     )}
                   </td>
@@ -1931,7 +2027,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       <div data-testid="flowmeter-analysis" className="glass-surface rounded-2xl p-4 space-y-4">
         <div className="flex flex-wrap items-center gap-2">
           <BarChart3 className="w-4 h-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-          <div className="text-sm font-bold">المؤشرات والتحليل — {monthKey}</div>
+          <div className="text-sm font-bold">{tr(`المؤشرات والتحليل — ${monthKey}`, `Indicators and analysis — ${monthKey}`)}</div>
           {analysis.previous.hasData && analysis.previous.changePercent !== null && (
             <span
               data-testid="flowmeter-prev-month-change"
@@ -1942,12 +2038,12 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               }`}
             >
               {analysis.previous.changePercent >= 0 ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
-              {analysis.previous.changePercent >= 0 ? '+' : ''}{fmtNum(analysis.previous.changePercent)}% عن الشهر السابق ({prevMonth.key})
+              {analysis.previous.changePercent >= 0 ? '+' : ''}{fmtNum(analysis.previous.changePercent)}% {tr(`عن الشهر السابق (${prevMonth.key})`, `vs. previous month (${prevMonth.key})`)}
             </span>
           )}
           {!analysis.previous.hasData && (
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              لا توجد بيانات للشهر السابق ({prevMonth.key}) محلياً للمقارنة بعد.
+              {tr(`لا توجد بيانات للشهر السابق (${prevMonth.key}) محلياً للمقارنة بعد.`, `No local data for the previous month (${prevMonth.key}) is available for comparison yet.`)}
             </span>
           )}
         </div>
@@ -1972,35 +2068,35 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         {analysis.readingsCount === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {analysis.partialReadingsCount > 0
-              ? `لا توجد قراءات كاملة في هذا الشهر بعد؛ توجد ${analysis.partialReadingsCount} قراءة ناقصة (قبل فقط أو بعد فقط) بلا كمية — أكملها لتظهر الرسوم والتحليل هنا.`
-              : 'لا توجد قراءات في هذا الشهر بعد؛ سجّل أول قراءة من النموذج بالأعلى لتظهر الرسوم والتحليل هنا.'}
+              ? tr(`لا توجد قراءات كاملة في هذا الشهر بعد؛ توجد ${analysis.partialReadingsCount} قراءة ناقصة (قبل فقط أو بعد فقط) بلا كمية — أكملها لتظهر الرسوم والتحليل هنا.`, `No complete readings for this month yet; ${analysis.partialReadingsCount} partial reading(s) (Before or After only) have no quantity. Complete them to show charts and analysis here.`)
+              : tr('لا توجد قراءات في هذا الشهر بعد؛ سجّل أول قراءة من النموذج بالأعلى لتظهر الرسوم والتحليل هنا.', 'No readings for this month yet. Add the first reading using the form above to see charts and analysis here.')}
           </p>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
-              <div className="text-xs font-bold">اتجاه إجمالي الكمية اليومي عبر الشهر</div>
+              <div className="text-xs font-bold">{tr('اتجاه إجمالي الكمية اليومي عبر الشهر', 'Daily total quantity trend across the month')}</div>
               <div dir="ltr" className="h-[260px] w-full" data-testid="flowmeter-daily-chart">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={analysis.dailyTotals} margin={{ top: 10, right: 12, left: 0, bottom: 4 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#64748b" strokeOpacity={0.25} />
-                    <XAxis dataKey="day" tick={chartTick} label={{ value: 'اليوم', position: 'insideBottom', offset: -2, fill: '#94a3b8', fontSize: 11 }} />
+                    <XAxis dataKey="day" tick={chartTick} label={{ value: tr('اليوم', 'Day'), position: 'insideBottom', offset: -2, fill: '#94a3b8', fontSize: 11 }} />
                     <YAxis tick={chartTick} width={56} />
                     <Tooltip
                       contentStyle={chartTooltipStyle}
                       formatter={(value: unknown, _name: unknown, item: { payload?: { date?: string; filledRegions?: number } }) => [
-                        `${fmtNum(Number(value))} (${item.payload?.filledRegions ?? 0} منطقة)`,
-                        item.payload?.date ?? 'الكمية',
+                        `${fmtNum(Number(value))} (${item.payload?.filledRegions ?? 0} ${tr('منطقة', 'location(s)')})`,
+                        item.payload?.date ?? tr('الكمية', 'Quantity'),
                       ]}
                     />
-                    <Area type="monotone" dataKey="total" name="الكمية اليومية" stroke="#0ea5e9" fill="#0ea5e9" fillOpacity={0.25} strokeWidth={2} isAnimationActive={false} />
+                    <Area type="monotone" dataKey="total" name={tr('الكمية اليومية', 'Daily quantity')} stroke="#0ea5e9" fill="#0ea5e9" fillOpacity={0.25} strokeWidth={2} isAnimationActive={false} />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
               {analysis.peakDay && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  يوم الذروة {analysis.peakDay.date} بإجمالي {fmtNum(analysis.peakDay.total)}
+                  {tr(`يوم الذروة ${analysis.peakDay.date} بإجمالي ${fmtNum(analysis.peakDay.total)}`, `Peak day ${analysis.peakDay.date}: ${fmtNum(analysis.peakDay.total)} total`)}
                   {analysis.lowDay && analysis.lowDay.date !== analysis.peakDay.date
-                    ? ` · أقل يوم معبأ ${analysis.lowDay.date} بإجمالي ${fmtNum(analysis.lowDay.total)}`
+                    ? tr(` · أقل يوم معبأ ${analysis.lowDay.date} بإجمالي ${fmtNum(analysis.lowDay.total)}`, ` · Lowest filled day ${analysis.lowDay.date}: ${fmtNum(analysis.lowDay.total)} total`)
                     : ''}
                 </p>
               )}
@@ -2009,7 +2105,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="text-xs font-bold">
-                  مقارنة إجمالي المناطق — {showAllRegionsChart ? `كل المناطق (${analysis.ranking.length})` : 'أعلى 10 مناطق'}
+                  {tr(`مقارنة إجمالي المناطق — ${showAllRegionsChart ? `كل المناطق (${analysis.ranking.length})` : 'أعلى 10 مناطق'}`, `Location totals — ${showAllRegionsChart ? `all locations (${analysis.ranking.length})` : 'top 10 locations'}`)}
                 </div>
                 <button
                   type="button"
@@ -2017,7 +2113,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   onClick={() => setShowAllRegionsChart((v) => !v)}
                   className="ms-auto rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[10px] font-bold text-sky-700 dark:text-sky-300"
                 >
-                  {showAllRegionsChart ? 'عرض أعلى 10 فقط' : 'عرض كل المناطق'}
+                  {showAllRegionsChart ? tr('عرض أعلى 10 فقط', 'Show top 10 only') : tr('عرض كل المناطق', 'Show all locations')}
                 </button>
               </div>
               <div
@@ -2034,11 +2130,11 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     <Tooltip
                       contentStyle={chartTooltipStyle}
                       formatter={(value: unknown, _name: unknown, item: { payload?: { sharePercent?: number } }) => [
-                        `${fmtNum(Number(value))} (${fmtNum(item.payload?.sharePercent ?? 0)}% من الإجمالي)`,
-                        'إجمالي الشهر',
+                        `${fmtNum(Number(value))} (${fmtNum(item.payload?.sharePercent ?? 0)}% ${tr('من الإجمالي', 'of total')})`,
+                        tr('إجمالي الشهر', 'Monthly total'),
                       ]}
                     />
-                    <Bar dataKey="total" name="إجمالي الشهر" radius={[0, 6, 6, 0]} isAnimationActive={false}>
+                    <Bar dataKey="total" name={tr('إجمالي الشهر', 'Monthly total')} radius={[0, 6, 6, 0]} isAnimationActive={false}>
                       {rankingChartData.map((entry, idx) => (
                         <Cell key={entry.name} fill={entry.total < 0 ? '#f43f5e' : idx === 0 ? '#10b981' : '#0ea5e9'} />
                       ))}
@@ -2052,7 +2148,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
 
         <div data-testid="flowmeter-insights" className="rounded-2xl border border-amber-400/40 bg-amber-500/10 p-3 space-y-2">
           <div className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-200">
-            <Lightbulb className="w-4 h-4" aria-hidden="true" /> تحليل وتنبيهات تلقائية
+            <Lightbulb className="w-4 h-4" aria-hidden="true" /> {tr('تحليل وتنبيهات تلقائية', 'Automatic insights and alerts')}
           </div>
           <ul className="space-y-1.5 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
             {insights.map((line) => (
@@ -2066,12 +2162,12 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       </div>
 
       <div data-testid="flowmeter-region-indicators" className="glass-surface rounded-2xl p-4 space-y-3">
-        <div className="text-xs font-bold">مؤشرات كل منطقة — {monthKey}</div>
+        <div className="text-xs font-bold">{tr(`مؤشرات كل منطقة — ${monthKey}`, `Location indicators — ${monthKey}`)}</div>
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
           <table className="w-full text-[11px] border-collapse">
             <thead className="bg-slate-800 text-white">
               <tr>
-                {['المنطقة', 'إجمالي الشهر', 'النسبة من الإجمالي', 'المتوسط اليومي', 'أعلى يوم', 'الأيام المعبأة', 'نسبة الاكتمال', 'آخر قراءة', 'التغير عن الشهر السابق'].map((h) => (
+                {[tr('المنطقة', 'Location'), tr('إجمالي الشهر', 'Monthly total'), tr('النسبة من الإجمالي', 'Share of total'), tr('المتوسط اليومي', 'Daily average'), tr('أعلى يوم', 'Peak day'), tr('الأيام المعبأة', 'Filled days'), tr('نسبة الاكتمال', 'Completion'), tr('آخر قراءة', 'Last reading'), tr('التغير عن الشهر السابق', 'Change vs. previous month')].map((h) => (
                   <th key={h} className="px-3 py-2 border border-slate-700 text-start whitespace-nowrap">{h}</th>
                 ))}
               </tr>

@@ -42,6 +42,10 @@ function isLocalHost(host: string): boolean {
   );
 }
 
+function isNeonHost(host: string): boolean {
+  return host.trim().toLowerCase().replace(/^\[|\]$/g, '').endsWith('.neon.tech');
+}
+
 /**
  * Map an sslmode value to a pg ssl option.
  * - disable            -> no TLS
@@ -58,15 +62,23 @@ export function sslOptionForMode(
   host: string
 ): { rejectUnauthorized: boolean } | undefined {
   const m = (mode || '').trim().toLowerCase();
-  if (m === 'disable') return undefined;
+  const neonHost = isNeonHost(host);
+  // Neon requires TLS and publishes publicly trusted certificates. Never
+  // downgrade a Neon connection to plaintext, and verify its certificate even
+  // when the connection string uses the common `sslmode=require` setting.
+  if (m === 'disable') return neonHost ? { rejectUnauthorized: true } : undefined;
   if (m === 'verify-ca' || m === 'verify-full') return { rejectUnauthorized: true };
-  if (m === 'no-verify' || m === 'require' || m === 'prefer' || m === 'allow') {
+  if (m === 'no-verify') {
     return { rejectUnauthorized: false };
   }
+  if (m === 'require' || m === 'prefer' || m === 'allow') {
+    return { rejectUnauthorized: neonHost };
+  }
   // No explicit mode: external (non-local) hosts from a DATABASE_URL are
-  // free-tier Postgres (Neon/Supabase) which require TLS; enable it.
+  // Postgres which require TLS; enable it. Verify Neon certificates while
+  // retaining the existing compatibility behavior for other external pools.
   // Local hosts stay plain so local dev keeps working.
-  if (!isLocalHost(host)) return { rejectUnauthorized: false };
+  if (!isLocalHost(host)) return { rejectUnauthorized: neonHost };
   return undefined;
 }
 
@@ -120,8 +132,12 @@ export function parseDatabaseUrl(raw: string | undefined): ResolvedPoolConfig | 
 export function resolvePoolConfig(
   env: Record<string, string | undefined> = process.env
 ): ResolvedPoolConfig | null {
-  const fromUrl = parseDatabaseUrl(env.DATABASE_URL);
-  if (fromUrl) {
+  const databaseUrl = (env.DATABASE_URL || '').trim();
+  if (databaseUrl) {
+    const fromUrl = parseDatabaseUrl(databaseUrl);
+    // A typo in the primary URL must not silently redirect writes to a
+    // different SQL_* database configured as a fallback.
+    if (!fromUrl) return null;
     return { ...fromUrl, max: parsePoolMax(env, fromUrl.max) };
   }
   const host = (env.SQL_HOST || '').trim();

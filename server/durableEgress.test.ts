@@ -20,7 +20,10 @@ import { createWhatsAppSettingsStore } from './whatsappAlerts.ts';
  * unbans, deletions) when it changed. The fake adapter counts payload loads
  * separately from cheap version checks.
  */
-const SOCIAL_COLLECTIONS = ['profiles', 'posts', 'chats', 'comments', 'tombstones'];
+const SOCIAL_COLLECTIONS = [
+  'profiles', 'posts', 'chats', 'comments', 'tombstones',
+  'groups', 'groupMemberships', 'messageHides',
+];
 const clone = (v: unknown) =>
   v === undefined ? undefined : (JSON.parse(JSON.stringify(v)) as unknown);
 
@@ -95,6 +98,7 @@ test('postgres adapter: unchanged version selects only the version column', asyn
       if (sql.startsWith('SELECT 1 FROM wfm_social_store')) return { rows: [] as T[] };
       if (!sql.startsWith('CREATE TABLE')) queries.push(sql);
       if (sql.startsWith('CREATE TABLE')) return { rows: [] as T[] };
+      if (sql.startsWith('SELECT collection, payload FROM')) return { rows: [] as T[] };
       if (sql.startsWith('SELECT version FROM')) return { rows: [{ version: '7' }] as T[] };
       if (sql.startsWith('SELECT payload, version FROM')) {
         return { rows: [{ payload: [{ id: 'x' }], version: '8' }] as T[] };
@@ -121,6 +125,10 @@ test('postgres adapter: unchanged version selects only the version column', asyn
     },
   };
   const adapter = createPostgresSocialAdapterFromPool(pool);
+
+  queries.length = 0;
+  await adapter.load!();
+  assert.ok(queries.some((query) => query.includes("collection NOT LIKE 'userAiKeys:%'")));
 
   // Unchanged single collection: one version-only query, no payload column.
   queries.length = 0;
@@ -159,6 +167,82 @@ test('postgres adapter: unchanged version selects only the version column', asyn
   // Save returns the new version so the saver can skip its own payload.
   assert.equal(await adapter.save('media', []), '9');
   assert.ok(queries.at(-1)!.includes('RETURNING version'));
+});
+
+test('postgres community translation cache atomically claims keys and fences stale claim tokens', async () => {
+  type TranslationRow = {
+    cache_key: string;
+    post_id: string;
+    source_hash: string;
+    source_edited_at: string;
+    target_language: 'ar' | 'en';
+    status: 'pending' | 'ready';
+    claim_token: string | null;
+    title: string;
+    translation_text: string;
+    saved_at: Date | null;
+  };
+  const rows = new Map<string, TranslationRow>();
+  const queries: string[] = [];
+  const pool = {
+    query: async <T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<{ rows: T[] }> => {
+      queries.push(sql);
+      if (sql.startsWith('SELECT 1 FROM wfm_social_store')) return { rows: [] as T[] };
+      if (sql.startsWith('CREATE TABLE')) return { rows: [] as T[] };
+      if (sql.startsWith('ALTER TABLE wfm_community_post_translations')) return { rows: [] as T[] };
+      if (sql.startsWith('INSERT INTO wfm_community_post_translations')) {
+        const [cacheKey, postId, sourceHash, sourceEditedAt, targetLanguage, claimToken] = params as [string, string, string, string, 'ar' | 'en', string];
+        if (rows.has(cacheKey)) return { rows: [] as T[] };
+        rows.set(cacheKey, {
+          cache_key: cacheKey, post_id: postId, source_hash: sourceHash, source_edited_at: sourceEditedAt,
+          target_language: targetLanguage, status: 'pending', claim_token: claimToken,
+          title: '', translation_text: '', saved_at: null,
+        });
+        return { rows: [{ cache_key: cacheKey }] as T[] };
+      }
+      if (sql.startsWith('SELECT cache_key, post_id')) {
+        const row = rows.get(params[0] as string);
+        return { rows: (row?.status === 'ready' ? [row] : []) as T[] };
+      }
+      if (sql.startsWith('UPDATE wfm_community_post_translations')) {
+        const [cacheKey, title, text, claimToken] = params as [string, string, string, string];
+        const row = rows.get(cacheKey);
+        if (!row || row.status !== 'pending' || row.claim_token !== claimToken) return { rows: [] as T[] };
+        Object.assign(row, { status: 'ready', title, translation_text: text, claim_token: null, saved_at: new Date() });
+        return { rows: [{ cache_key: cacheKey }] as T[] };
+      }
+      if (sql.startsWith('DELETE FROM wfm_community_post_translations')) {
+        if (sql.includes('SELECT cache_key')) return { rows: [] as T[] };
+        const [cacheKey, claimToken] = params as [string, string];
+        const row = rows.get(cacheKey);
+        if (row?.status === 'pending' && row.claim_token === claimToken) rows.delete(cacheKey);
+        return { rows: [] as T[] };
+      }
+      throw new Error(`unexpected query: ${sql}`);
+    },
+  };
+  const adapter = createPostgresSocialAdapterFromPool(pool);
+  const identity = {
+    cacheKey: 'cache-key', postId: 'post-1', sourceHash: 'a'.repeat(64),
+    sourceEditedAt: '2026-01-15T00:00:00.000Z', targetLanguage: 'ar' as const,
+  };
+
+  assert.equal(await adapter.claimCommunityPostTranslation!(identity, 60_000, 'claim-current'), true);
+  assert.equal(await adapter.claimCommunityPostTranslation!(identity, 60_000, 'claim-duplicate'), false);
+  await adapter.releaseCommunityPostTranslation!('cache-key', 'claim-old');
+  assert.equal(rows.get('cache-key')?.claim_token, 'claim-current', 'an old worker cannot release the current lease');
+
+  await assert.rejects(
+    adapter.saveCommunityPostTranslation!({ ...identity, title: 'Old', text: 'Old text', savedAt: new Date().toISOString() }, 'claim-old'),
+    /no longer owned/
+  );
+  await adapter.saveCommunityPostTranslation!({ ...identity, title: 'العنوان', text: 'النص', savedAt: new Date().toISOString() }, 'claim-current');
+  const cached = await adapter.getCommunityPostTranslation!('cache-key');
+  assert.equal(cached?.text, 'النص');
+  assert.equal(cached?.sourceEditedAt, identity.sourceEditedAt);
+  assert.ok(queries.some((query) => query.includes('ADD COLUMN IF NOT EXISTS source_edited_at')));
+  assert.ok(queries.some((query) => query.includes('ON CONFLICT (cache_key) DO UPDATE')));
+  assert.ok(queries.some((query) => query.includes('claim_token = $4')));
 });
 
 test('version tracker: failed save forgets version so refresh retries', async () => {
@@ -314,8 +398,10 @@ test('media, whatsapp imports, whatsapp settings: versioned refresh', async () =
   const { stats, adapter } = fakeVersionedAdapter();
 
   const mediaA = createMediaStore({ durableAdapter: adapter });
+  const webmBytes = Buffer.alloc(2048, 7);
+  webmBytes.set([0x1a, 0x45, 0xdf, 0xa3], 0);
   const added = mediaA.addMedia({
-    ownerKey: 'usr_a', mimeType: 'video/webm', data: Buffer.alloc(2048, 7),
+    ownerKey: 'usr_a', mimeType: 'video/webm', data: webmBytes,
   });
   assert.equal(added.ok, true);
   if (!added.ok) return;
@@ -361,6 +447,65 @@ test('registered users init still loads durable copy once', async () => {
   const b = createUserRegistrationStore({ durableAdapter: adapter });
   await b.initDurable();
   assert.equal(b.listUsers().length, 1);
+});
+
+test('registered users preserve all records beyond the former 200-user cap across durable reloads', async () => {
+  const { adapter } = fakeVersionedAdapter();
+  const existingUsers = Array.from({ length: 205 }, (_, index) => {
+    const email = `user${index}@example.test`;
+    return {
+      userKey: `email_${email}`,
+      email,
+      name: `User ${index}`,
+      status: 'active' as const,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+      addedBy: 'owner',
+    };
+  });
+  await adapter.save('registeredUsers', existingUsers);
+
+  const store = createUserRegistrationStore({ durableAdapter: adapter });
+  await store.initDurable();
+  assert.equal(store.listUsers().length, 205);
+  assert.ok(store.getByEmail('user0@example.test'), 'the oldest existing record must remain');
+
+  store.addUser({ email: 'user205@example.test', name: 'User 205', addedBy: 'owner' });
+  await store.flushPersistence();
+
+  const restarted = createUserRegistrationStore({ durableAdapter: adapter });
+  await restarted.initDurable();
+  assert.equal(restarted.listUsers().length, 206);
+  assert.ok(restarted.getByEmail('user0@example.test'), 'adding a user must not evict the oldest record');
+  assert.ok(restarted.getByEmail('user205@example.test'));
+});
+
+test('registered users converge suspension, activation and deletion across instances', async () => {
+  const { adapter, stats } = fakeVersionedAdapter();
+  const a = createUserRegistrationStore({ durableAdapter: adapter });
+  a.addUser({ email: 'shared@example.com', name: 'مستخدم مشترك', addedBy: 'owner' });
+  await a.flushPersistence();
+  const b = createUserRegistrationStore({ durableAdapter: adapter });
+  await b.initDurable();
+  assert.equal(b.getByEmail('shared@example.com')?.status, 'active');
+
+  a.suspendUser('shared@example.com');
+  await a.flushPersistence();
+  await b.refreshFromDurable(true);
+  assert.equal(b.getByEmail('shared@example.com')?.status, 'suspended');
+
+  a.activateUser('shared@example.com');
+  await a.flushPersistence();
+  await b.refreshFromDurable(true);
+  assert.equal(b.getByEmail('shared@example.com')?.status, 'active');
+
+  a.removeUser('shared@example.com');
+  await a.flushPersistence();
+  await b.refreshFromDurable(true);
+  assert.equal(b.getByEmail('shared@example.com'), null);
+
+  const payloadLoads = stats.payloadLoads;
+  await b.refreshFromDurable(true);
+  assert.equal(stats.payloadLoads, payloadLoads);
 });
 
 test('legacy adapter without version check keeps old load-every-refresh behavior', async () => {

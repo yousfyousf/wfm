@@ -1,0 +1,258 @@
+{
+  "generatedAt": "2026-12-21T01:14:05.670Z",
+  "runtime": {
+    "node": "v24.22.1",
+    "v8": "13.6.233.17-node.58",
+    "platform": "linux",
+    "arch": "arm64"
+  },
+  "wasmBytes": 23206,
+  "methodology": "Median of repeated calls after 3 warmups. The original allocating TypeScript reference and optimized production TypeScript function are measured in the same rotating-order run; production parity against the reference is exact. WASM end-to-end includes copying Float32 pixels into linear memory, ABI call, and reading results; resident-kernel timing excludes transfer. Timer excludes forced GC, which runs between samples when enabled. Full image enhancement times the current TypeScript pipeline (imageEnhance.ts), not a Rust replacement. Inputs are deterministic synthetic Float32/RGBA images at sizes up to the 2000 px cap in enhanceImageFile; no user photos or records were read.",
+  "results": [
+    {
+      "label": "VGA-like",
+      "width": 640,
+      "height": 480,
+      "pixels": 307200,
+      "inputBytes": 1228800,
+      "parity": {
+        "productionAgainstOriginalAlgorithm": {
+          "ok": true,
+          "maxAbsDifference": 0
+        },
+        "wasmAgainstProduction": {
+          "ok": true,
+          "maxAbsDifference": 0
+        }
+      },
+      "originalAllocatingTypeScriptReference": {
+        "medianMs": 7.722360999999978,
+        "samplesMs": [
+          19.918,
+          7.647,
+          15.787,
+          36.056,
+          16.753,
+          7.722,
+          7.615,
+          7.331,
+          7.282
+        ]
+      },
+      "optimizedProductionTypeScriptAnalysis": {
+        "medianMs": 4.330308000000059,
+        "samplesMs": [
+          14.474,
+          56.989,
+          10.378,
+          4.249,
+          4.33,
+          4.238,
+          4.256,
+          4.261,
+          4.361
+        ]
+      },
+      "wasmCopyCallRead": {
+        "medianMs": 3.357894999999985,
+        "samplesMs": [
+          3.327,
+          3.962,
+          3.358,
+          3.394,
+          3.516,
+          3.408,
+          3.319,
+          3.335,
+          3.35
+        ]
+      },
+      "wasmKernelOnlyResidentInput": {
+        "medianMs": 3.2608999999999924,
+        "samplesMs": [
+          3.271,
+          4.816,
+          3.243,
+          3.258,
+          3.256,
+          3.287,
+          3.28,
+          3.261,
+          3.257
+        ]
+      },
+      "fullExistingTypeScriptImageEnhancement": {
+        "medianMs": 41.18849699999987,
+        "samplesMs": [
+          128.062,
+          89.166,
+          41.188,
+          41.177,
+          41.257,
+          41.01,
+          40.745
+        ]
+      },
+      "currentTwoAnalysesAsFractionOfEnhancementApprox": 21,
+      "estimatedAnalysisSpeedupPctFromRemovingLaplacianAllocation": 43.9,
+      "estimatedEndToEndSavingsPctFromRemovingLaplacianAllocation": 16.5,
+      "estimatedEndToEndSavingsPctIfBothAnalysesUseWasmInsteadOfOptimizedTypeScript": 4.7
+    },
+    {
+      "label": "HD",
+      "width": 1280,
+      "height": 720,
+      "pixels": 921600,
+      "inputBytes": 3686400,
+      "parity": {
+        "productionAgainstOriginalAlgorithm": {
+          "ok": true,
+          "maxAbsDifference": 0
+        },
+        "wasmAgainstProduction": {
+          "ok": true,
+          "maxAbsDifference": 0
+        }
+      },
+      "originalAllocatingTypeScriptReference": {
+        "medianMs": 19.719137000000046,
+        "samplesMs": [
+          20.147,
+          19.888,
+          19.655,
+          21.904,
+          21.17,
+          19.704,
+          19.583,
+          19.669,
+          19.719
+        ]
+      },
+      "optimizedProductionTypeScriptAnalysis": {
+        "medianMs": 12.718648999999914,
+        "samplesMs": [
+          12.709,
+          12.834,
+          12.784,
+          12.719,
+          12.711,
+          12.703,
+          12.707,
+          12.73,
+          13.564
+        ]
+      },
+      "wasmCopyCallRead": {
+        "medianMs": 9.884479000000056,
+        "samplesMs": [
+          9.846,
+          9.863,
+          9.935,
+          9.884,
+          9.882,
+          10.041,
+          9.925,
+          9.888,
+          9.873
+        ]
+      },
+      "wasmKernelOnlyResidentInput": {
+        "medianMs": 9.75258000000008,
+        "samplesMs": [
+          9.888,
+          10.455,
+          9.798,
+          9.753,
+          9.732,
+          9.878,
+          9.711,
+          9.732,
+          9.7
+        ]
+      },
+      "fullExistingTypeScriptImageEnhancement": {
+        "medianMs": 110.40181900000016,
+        "samplesMs": [
+          111.209,
+          110.394,
+          110.39,
+          110.615,
+          110.402
+        ]
+      },
+      "currentTwoAnalysesAsFractionOfEnhancementApprox": 23,
+      "estimatedAnalysisSpeedupPctFromRemovingLaplacianAllocation": 35.5,
+      "estimatedEndToEndSavingsPctFromRemovingLaplacianAllocation": 12.7,
+      "estimatedEndToEndSavingsPctIfBothAnalysesUseWasmInsteadOfOptimizedTypeScript": 5.1
+    },
+    {
+      "label": "enhanceImageFile cap",
+      "width": 2000,
+      "height": 2000,
+      "pixels": 4000000,
+      "inputBytes": 16000000,
+      "parity": {
+        "productionAgainstOriginalAlgorithm": {
+          "ok": true,
+          "maxAbsDifference": 0
+        },
+        "wasmAgainstProduction": {
+          "ok": true,
+          "maxAbsDifference": 0
+        }
+      },
+      "originalAllocatingTypeScriptReference": {
+        "medianMs": 72.09335999999985,
+        "samplesMs": [
+          72.852,
+          74.889,
+          72.093,
+          71.235,
+          70.429
+        ]
+      },
+      "optimizedProductionTypeScriptAnalysis": {
+        "medianMs": 55.220438000000286,
+        "samplesMs": [
+          55.293,
+          55.112,
+          55.22,
+          55.161,
+          55.695
+        ]
+      },
+      "wasmCopyCallRead": {
+        "medianMs": 42.778535999999804,
+        "samplesMs": [
+          42.778,
+          42.719,
+          43.022,
+          42.779,
+          42.795
+        ]
+      },
+      "wasmKernelOnlyResidentInput": {
+        "medianMs": 42.038150000000314,
+        "samplesMs": [
+          42.013,
+          41.987,
+          42.038,
+          42.054,
+          42.113
+        ]
+      },
+      "fullExistingTypeScriptImageEnhancement": {
+        "medianMs": 458.696019,
+        "samplesMs": [
+          458.696,
+          456.818,
+          472.333
+        ]
+      },
+      "currentTwoAnalysesAsFractionOfEnhancementApprox": 24.1,
+      "estimatedAnalysisSpeedupPctFromRemovingLaplacianAllocation": 23.4,
+      "estimatedEndToEndSavingsPctFromRemovingLaplacianAllocation": 7.4,
+      "estimatedEndToEndSavingsPctIfBothAnalysesUseWasmInsteadOfOptimizedTypeScript": 5.4
+    }
+  ]
+}

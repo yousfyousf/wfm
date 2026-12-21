@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   checkAppUpdates,
+  formatUpdateCheckedAt,
   compareSemver,
   normalizePhoneNumber,
   performInAppUpdate,
@@ -38,6 +39,16 @@ test('validateOperatorProfile enforces non-empty name and valid phone number len
   });
   assert.equal(shortPhone.isValid, false);
   assert.ok(shortPhone.error?.includes('رقم الهاتف'));
+});
+
+test('formatUpdateCheckedAt uses the selected language and keeps an explicit Gregorian date', () => {
+  const timestamp = '2026-12-17T14:05:00.000Z';
+  const english = formatUpdateCheckedAt(timestamp, 'en');
+  const arabic = formatUpdateCheckedAt(timestamp, 'ar');
+  assert.match(english, /2026/);
+  assert.match(arabic, /٢٠٢٦/);
+  assert.notEqual(arabic, english);
+  assert.equal(formatUpdateCheckedAt('legacy timestamp', 'en'), 'legacy timestamp');
 });
 
 test('compareSemver accurately detects newer, equal, and older versions', () => {
@@ -665,12 +676,14 @@ test('preview direct fallback detects a same-version build when GitHub assets we
           assets: [
             {
               name: 'BalaghatTracker-Setup-x64.exe',
-              browser_download_url: 'https://example.test/setup.exe',
+              size: 100,
+              browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.96-preview.1/BalaghatTracker-Setup-x64.exe',
               updated_at: assetUpdatedAt,
             },
             {
               name: 'BalaghatTracker-Android.apk',
-              browser_download_url: 'https://example.test/app.apk',
+              size: 200,
+              browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.96-preview.1/BalaghatTracker-Android.apk',
               updated_at: assetUpdatedAt,
             },
           ],
@@ -690,6 +703,151 @@ test('preview direct fallback detects a same-version build when GitHub assets we
     assert.equal(result.hasUpdate, true);
     assert.equal(result.updateReason, 'newer_publish_date');
     assert.equal(result.publishedAt, assetUpdatedAt);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('preview proxy uses the stored installed timestamp to detect a newer same-semver build', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const storage = new Map<string, string>([
+    ['balaghat_installed_published_at_v1', JSON.stringify({
+      version: '2.0.95',
+      publishedAt: '2026-12-19T18:00:00Z',
+    })],
+  ]);
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+  });
+  let requestedUrl = '';
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify({
+      ok: true,
+      status: 'ok',
+      latestVersion: '2.0.95',
+      hasUpdate: true,
+      updateReason: 'newer_publish_date',
+      dateComparison: 'remote_newer',
+      channel: 'preview',
+      isPrerelease: true,
+      publishedDate: '2026-12-20',
+      publishedAt: '2026-12-20T18:00:00Z',
+      exeDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/preview-build/setup.exe',
+      apkDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/preview-build/app.apk',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const result = await checkAppUpdates('2.0.95', undefined, {
+      forceGithub: true,
+      channel: 'preview',
+    });
+    const query = new URL(requestedUrl, 'https://wfm.test').searchParams;
+    assert.equal(query.get('localPublishedDate'), '2026-12-19T18:00:00Z');
+    assert.equal(result.hasUpdate, true);
+    assert.equal(result.latestVersion, '2.0.95');
+    assert.equal(result.updateReason, 'newer_publish_date');
+    assert.equal(result.localPublishedDate, '2026-12-19T18:00:00Z');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalLocalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', originalLocalStorage);
+    } else {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    }
+  }
+});
+
+test('merging update checks never carries stable versions or assets into preview results', () => {
+  const stable = {
+    currentVersion: '2.0.95',
+    latestVersion: '3.0.0',
+    hasUpdate: true,
+    releaseTitle: 'Stable release',
+    releaseNotes: '',
+    exeDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/latest-build/stable.exe',
+    apkDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/latest-build/stable.apk',
+    publishedDate: '2026-12-20',
+    checkedAt: 'now',
+    source: 'github' as const,
+    channel: 'stable' as const,
+  };
+  const preview = {
+    ...stable,
+    latestVersion: '2.0.96',
+    releaseTitle: 'Preview release',
+    exeDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/preview-build/preview.exe',
+    apkDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/preview-build/preview.apk',
+    channel: 'preview' as const,
+    isPrerelease: true,
+  };
+
+  const result = mergeUpdateCheckResults(stable, preview);
+  assert.equal(result.channel, 'preview');
+  assert.equal(result.latestVersion, '2.0.96');
+  assert.match(result.exeDownloadUrl, /preview-build/);
+  assert.match(result.apkDownloadUrl, /preview-build/);
+});
+
+test('preview checks reject an untagged stable proxy response and never use stable assets when prerelease assets are absent', async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes('/api/github-updates')) {
+      return new Response(JSON.stringify({
+        ok: true,
+        status: 'ok',
+        latestVersion: '9.9.9',
+        hasUpdate: true,
+        channel: 'stable',
+        exeDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/latest-build/stable.exe',
+        apkDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/latest-build/stable.apk',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/releases?per_page=30')) {
+      return new Response(JSON.stringify([
+        {
+          tag_name: 'v2.0.96-preview.1',
+          name: 'Preview v2.0.96',
+          prerelease: true,
+          draft: false,
+          published_at: '2026-12-21T00:15:00Z',
+          assets: [
+            {
+              name: 'BalaghatTracker-Setup-x64.exe',
+              size: 100,
+              browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.96-preview.1/BalaghatTracker-Setup-x64.exe',
+            },
+          ],
+        },
+      ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const result = await checkAppUpdates('2.0.95', undefined, {
+      forceGithub: true,
+      channel: 'preview',
+    });
+    assert.equal(result.channel, 'preview');
+    assert.equal(result.latestVersion, '2.0.95');
+    assert.equal(result.hasUpdate, false);
+    assert.match(result.releaseTitle, /لا يوجد إصدار معاينة/);
+    assert.match(result.exeDownloadUrl, /releases\/download\/preview-build\//);
+    assert.match(result.apkDownloadUrl, /releases\/download\/preview-build\//);
+    assert.doesNotMatch(result.exeDownloadUrl, /latest-build/);
+    assert.doesNotMatch(result.apkDownloadUrl, /latest-build/);
+    assert.ok(requestedUrls.some((url) => url.includes('/releases?per_page=30')));
   } finally {
     globalThis.fetch = originalFetch;
   }

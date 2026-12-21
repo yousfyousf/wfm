@@ -23,6 +23,49 @@ export interface WorkspaceCalendarEventResult {
   summary?: string;
 }
 
+export function isValidEmailAddress(value: string): boolean {
+  const email = value.trim();
+  if (!email || email.length > 254) return false;
+  const [localPart, domain] = email.split('@');
+  if (
+    !localPart ||
+    !domain ||
+    localPart.length > 64 ||
+    localPart.startsWith('.') ||
+    localPart.endsWith('.') ||
+    localPart.includes('..')
+  ) return false;
+  return /^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+$/i.test(email);
+}
+
+function isValidCalendarDate(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+}
+
+export function isValidLocalDateTime(date: string, time: string): boolean {
+  if (!isValidCalendarDate(date) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) return false;
+  const parsed = new Date(`${date}T${time}:00`);
+  if (!Number.isFinite(parsed.getTime())) return false;
+  const [year, month, day] = date.split('-').map(Number);
+  const [hours, minutes] = time.split(':').map(Number);
+  return (
+    parsed.getFullYear() === year &&
+    parsed.getMonth() + 1 === month &&
+    parsed.getDate() === day &&
+    parsed.getHours() === hours &&
+    parsed.getMinutes() === minutes
+  );
+}
+
+function isValidCalendarIsoDateTime(value: string): boolean {
+  const match = value.match(
+    /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d+)?(?:Z|[+-](?:0\d|1\d|2[0-3]):[0-5]\d)$/
+  );
+  return Boolean(match && isValidCalendarDate(match[1]) && Number.isFinite(Date.parse(value)));
+}
+
 export async function uploadReportSummaryToUserDrive(
   accessToken: string,
   params: { filename: string; content: string; mimeType?: string }
@@ -67,6 +110,10 @@ export async function exportReportsToUserSheet(
   accessToken: string,
   params: { title: string; reports: ReportRecord[]; thresholdMinutes: number }
 ): Promise<WorkspaceSheetExportResult> {
+  if (params.reports.length === 0) {
+    throw new Error('لا يمكن تصدير Google Sheets دون وجود بلاغات.');
+  }
+
   const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
     method: 'POST',
     headers: {
@@ -125,7 +172,7 @@ export async function exportReportsToUserSheet(
   const updateRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       created.spreadsheetId
-    )}/values/${range}?valueInputOption=USER_ENTERED`,
+    )}/values/${range}?valueInputOption=RAW`,
     {
       method: 'PUT',
       headers: {
@@ -175,6 +222,10 @@ export async function sendSummaryViaUserGmail(
   accessToken: string,
   params: { to: string; subject: string; body: string }
 ): Promise<WorkspaceGmailSendResult> {
+  if (!isValidEmailAddress(params.to)) {
+    throw new Error('يرجى إدخال عنوان بريد إلكتروني صحيح.');
+  }
+
   const mimeMessage = [
     `To: ${params.to.trim()}`,
     `Subject: ${encodeMimeHeaderUtf8(params.subject)}`,
@@ -213,6 +264,16 @@ export async function createFollowupCalendarEvent(
     endIso: string;
   }
 ): Promise<WorkspaceCalendarEventResult> {
+  const startTime = Date.parse(params.startIso);
+  const endTime = Date.parse(params.endIso);
+  if (
+    !isValidCalendarIsoDateTime(params.startIso) ||
+    !isValidCalendarIsoDateTime(params.endIso) ||
+    endTime <= startTime
+  ) {
+    throw new Error('يرجى إدخال تاريخ ووقت صالحين، وأن يكون وقت الانتهاء بعد وقت البدء.');
+  }
+
   const res = await fetch(
     'https://www.googleapis.com/calendar/v3/calendars/primary/events',
     {

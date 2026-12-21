@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   applyCursorAttributesToDocument,
-  sanitizeCursorStyle,
   type CustomCursorStyle,
 } from './cursor.ts';
 
@@ -299,12 +298,17 @@ export interface AppearancePreferences {
   accentColor: string;
   brandIcon: BrandIconId;
   glassIntensity: GlassIntensity;
+  fontScale: UiFontScale;
+  uiDensity: UiDensity;
   lowSpecMode: boolean;
   lowSpecModeSource: LowSpecModeSource;
   cursorStyle: CustomCursorStyle;
   cursorEnabled: boolean;
   statCardPalette: StatCardPaletteId;
 }
+
+export type UiFontScale = 90 | 100 | 110;
+export type UiDensity = 'compact' | 'standard' | 'comfortable';
 
 export interface ThemePresetDefinition {
   id: ThemePresetId;
@@ -441,6 +445,8 @@ export const DEFAULT_APPEARANCE: AppearancePreferences = {
   accentColor: '#0ea5e9',
   brandIcon: 'shield',
   glassIntensity: 'balanced',
+  fontScale: 100,
+  uiDensity: 'standard',
   lowSpecMode: false,
   lowSpecModeSource: 'auto',
   cursorStyle: 'system',
@@ -506,9 +512,9 @@ export function normalizeAppearance(
       ? glassCandidate
       : 'balanced';
 
-  const cursorStyle = sanitizeCursorStyle(raw?.cursorStyle, 'system');
-  const cursorEnabled =
-    typeof raw?.cursorEnabled === 'boolean' ? raw.cursorEnabled : false;
+  // Custom cursor controls were removed; migrate every persisted preference to the native cursor.
+  const cursorStyle: CustomCursorStyle = 'system';
+  const cursorEnabled = false;
   const lowSpecModeSource: LowSpecModeSource =
     raw?.lowSpecModeSource === 'manual' ? 'manual' : 'auto';
   const statCardCandidate = raw?.statCardPalette;
@@ -517,6 +523,16 @@ export function normalizeAppearance(
   )
     ? (statCardCandidate as StatCardPaletteId)
     : 'default';
+  const fontScaleCandidate = raw?.fontScale;
+  const fontScale: UiFontScale =
+    fontScaleCandidate === 90 || fontScaleCandidate === 100 || fontScaleCandidate === 110
+      ? fontScaleCandidate
+      : 100;
+  const densityCandidate = raw?.uiDensity;
+  const uiDensity: UiDensity =
+    densityCandidate === 'compact' || densityCandidate === 'standard' || densityCandidate === 'comfortable'
+      ? densityCandidate
+      : 'standard';
 
   return {
     preset: validPreset,
@@ -524,6 +540,8 @@ export function normalizeAppearance(
     // Permanently locked to the official Blue Shield emblem of «نظام المتابعة»
     brandIcon: 'shield',
     glassIntensity: validGlass,
+    fontScale,
+    uiDensity,
     lowSpecMode: Boolean(raw?.lowSpecMode),
     lowSpecModeSource,
     cursorStyle,
@@ -606,7 +624,9 @@ export function applyAppearanceToDocument(prefs: AppearancePreferences): void {
   root.dataset.lowSpecMode = String(prefs.lowSpecMode);
   root.dataset.lowSpecSource = prefs.lowSpecModeSource;
   root.dataset.statCardPalette = prefs.statCardPalette || 'default';
-  applyCursorAttributesToDocument(prefs.cursorStyle, undefined, prefs.cursorEnabled);
+  root.dataset.uiFontScale = String(prefs.fontScale);
+  root.dataset.uiDensity = prefs.uiDensity;
+  applyCursorAttributesToDocument('system', undefined, false);
 
   const glassAlpha =
     prefs.glassIntensity === 'vivid'

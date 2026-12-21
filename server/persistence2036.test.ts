@@ -103,6 +103,18 @@ test('social snapshot merge: edited pinned beats newer factory default, tombston
   source.deleteChatMessage(message.id);
   source.deletePost({ postId: created.id, callerKey: 'owner', isOwner: true });
   const snapshotAfterDelete = source.exportSnapshot();
+  const archivedChats = Array.isArray(snapshotAfterDelete.chats) ? snapshotAfterDelete.chats as Array<{ id: string; hiddenForEveryoneAt?: string }> : [];
+  assert.ok(archivedChats.some((item) => item.id === message.id && item.hiddenForEveryoneAt));
+  const archivedTombstones = snapshotAfterDelete.tombstones as { posts?: unknown[]; comments?: unknown[]; chats?: unknown[] };
+  const snapshotAfterDeleteWithChatTombstone = {
+    ...snapshotAfterDelete,
+    chats: archivedChats.filter((item) => item.id !== message.id),
+    tombstones: {
+      posts: Array.isArray(archivedTombstones?.posts) ? archivedTombstones.posts : [],
+      comments: Array.isArray(archivedTombstones?.comments) ? archivedTombstones.comments : [],
+      chats: [...(Array.isArray(archivedTombstones?.chats) ? archivedTombstones.chats : []), message.id],
+    },
+  };
 
   // Fresh server after storage loss: factory default with a NEWER timestamp.
   const fresh = createSocialStore();
@@ -111,8 +123,8 @@ test('social snapshot merge: edited pinned beats newer factory default, tombston
   assert.equal(fresh.getWelcomePostState().post?.text, 'نص معدل');
   assert.ok(fresh.listPosts().some((p) => p.id === created.id));
 
-  // Restoring the later snapshot applies the deletion tombstone.
-  fresh.importSnapshotMerge(snapshotAfterDelete);
+  // Legacy hard-delete snapshots still apply their chat tombstones.
+  fresh.importSnapshotMerge(snapshotAfterDeleteWithChatTombstone);
   assert.ok(!fresh.listPosts().some((p) => p.id === created.id));
   assert.ok(!fresh.listAllPostComments().some((c) => c.id === comment.id));
   assert.ok(!fresh.listAllChatMessages().some((m) => m.id === message.id));
@@ -122,15 +134,28 @@ test('social snapshot merge: edited pinned beats newer factory default, tombston
   fresh.importSnapshotMerge(snapshotBeforeDelete);
   assert.ok(!fresh.listPosts().some((p) => p.id === created.id));
 
-  // Explicit restore of the selected older backup revives only items that
-  // were active in that backup, for every tombstoned social collection.
-  fresh.importSnapshotMerge(snapshotBeforeDelete, { resurrectFromBackup: true });
+  // Ordinary owner-backup restore does not clear any current deletion marker.
+  fresh.importSnapshotMerge(snapshotBeforeDelete);
+  assert.ok(!fresh.listPosts().some((p) => p.id === created.id));
+
+  // Per-item selection revives only the chosen post; comment and chat
+  // tombstones remain visible in the persisted snapshot.
+  fresh.importSnapshotMerge(snapshotBeforeDelete, { restoreSelection: { posts: [created.id] } });
   assert.ok(fresh.listPosts().some((p) => p.id === created.id));
+  assert.ok(!fresh.listAllPostComments().some((c) => c.id === comment.id));
+  assert.ok(!fresh.listAllChatMessages().some((m) => m.id === message.id));
+  const afterPostOnlyRestore = fresh.exportSnapshot().tombstones as { comments?: string[]; chats?: string[] };
+  assert.ok(afterPostOnlyRestore.comments?.includes(comment.id));
+  assert.ok(afterPostOnlyRestore.chats?.includes(message.id));
+
+  fresh.importSnapshotMerge(snapshotBeforeDelete, {
+    restoreSelection: { comments: [comment.id], chats: [message.id] },
+  });
   assert.ok(fresh.listAllPostComments().some((c) => c.id === comment.id));
   assert.ok(fresh.listAllChatMessages().some((m) => m.id === message.id));
 
   // If the selected backup itself contains the deletion, it remains deleted.
-  fresh.importSnapshotMerge(snapshotAfterDelete, { resurrectFromBackup: true });
+  fresh.importSnapshotMerge(snapshotAfterDeleteWithChatTombstone);
   assert.ok(!fresh.listPosts().some((p) => p.id === created.id));
   assert.ok(!fresh.listAllPostComments().some((c) => c.id === comment.id));
   assert.ok(!fresh.listAllChatMessages().some((m) => m.id === message.id));

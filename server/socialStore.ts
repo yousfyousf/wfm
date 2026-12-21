@@ -11,6 +11,9 @@ import {
   type DurableSnapshotLoadResult,
   type KnownDurableVersion,
 } from './durableAdapter.js';
+import type {
+  CommunityPostTranslationCacheRecord,
+} from './communityPostTranslationCache.js';
 
 export type {
   DurableCollectionLoadResult,
@@ -20,7 +23,6 @@ export type {
 
 const MAX_PROFILES = 600;
 const MAX_POSTS = 300;
-const MAX_CHAT_MESSAGES = 2000;
 const MAX_POST_COMMENTS = 2000;
 const MAX_COMMENTS_PER_POST = 50;
 const MAX_AVATAR_DATA_URL_LEN = 140_000;
@@ -189,6 +191,8 @@ export interface StoredPost {
   likedBy?: string[];
   createdAt: string;
   updatedAt?: string;
+  /** Changes only when post content/metadata is edited, not when likes change. */
+  editedAt?: string;
 }
 
 export type PublicPost = Omit<StoredPost, 'authorPhone' | 'authorDeviceId'>;
@@ -219,6 +223,37 @@ export interface StoredChatMessage {
   createdAt: string;
   status: 'delivered' | 'read';
   readAt?: string;
+  /** Present for group conversations; legacy messages remain direct. */
+  groupId?: string;
+  readBy?: Record<string, string>;
+  hiddenForEveryoneAt?: string;
+  hiddenByKey?: string;
+  updatedAt?: string;
+}
+
+export interface StoredChatGroup {
+  id: string;
+  title: string;
+  createdByKey: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredChatGroupMembership {
+  id: string;
+  groupId: string;
+  userKey: string;
+  role: 'owner' | 'member';
+  status: 'active' | 'left' | 'removed';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredChatMessageHide {
+  id: string;
+  messageId: string;
+  userKey: string;
+  createdAt: string;
 }
 
 export interface StoredPostComment {
@@ -240,6 +275,10 @@ export interface ChatThreadSummary {
   lastMessageText: string;
   lastMessageAt: string;
   unreadCount: number;
+  kind?: 'direct' | 'group';
+  groupId?: string;
+  participantKeys?: string[];
+  participantCount?: number;
 }
 
 export function toPublicPost(post: StoredPost): PublicPost {
@@ -247,7 +286,7 @@ export function toPublicPost(post: StoredPost): PublicPost {
   return { ...rest, authorKey: pseudonymizeLegacyKey(rest.authorKey) };
 }
 
-export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes' | 'notesTombstones' | 'media' | 'whatsappImports' | 'whatsappSettings' | 'userApprovals' | 'bannedUsers' | 'templates' | 'registeredUsers' | 'joinRequests' | 'telemetryEvents' | 'userWorkspaces' | 'customerSync' | 'voiceSearchHistory' | 'securityBans';
+export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'groups' | 'groupMemberships' | 'messageHides' | 'notes' | 'notesTombstones' | 'media' | 'whatsappImports' | 'whatsappSettings' | 'userApprovals' | 'bannedUsers' | 'templates' | 'registeredUsers' | 'joinRequests' | 'telemetryEvents' | 'userWorkspaces' | 'customerSync' | 'voiceSearchHistory' | 'securityBans' | 'dashboardRbac' | 'dashboardStaffAuth';
 
 export interface SocialDurableAdapter {
   load(): Promise<Partial<Record<SocialCollectionName, unknown>>>;
@@ -256,6 +295,12 @@ export interface SocialDurableAdapter {
     collection: SocialCollectionName,
     data: unknown
   ): Promise<string | number | void>;
+  /** Conditional write for conflict-safe read/modify/write flows. */
+  saveIfVersion?(
+    collection: SocialCollectionName,
+    data: unknown,
+    expectedVersion: string | null
+  ): Promise<{ saved: boolean; version: string | null }>;
   /** Load one collection only (media blobs must not ride the social refresh). */
   loadCollection?(collection: SocialCollectionName): Promise<unknown>;
   /**
@@ -273,9 +318,21 @@ export interface SocialDurableAdapter {
   ): Promise<DurableSnapshotLoadResult>;
   /** Database size for early quota warning in the owner dashboard. */
   databaseUsage?(): Promise<{ bytes: number; payloadBytes: number } | null>;
+  /** Process-local payload transfer counters; payload bytes are JSON estimates, not wire totals. */
+  transferMetrics?(): {
+    byCollection: Record<string, { versionChecks: number; payloadReads: number; payloadBytes: number; writes: number; writeBytes: number; casConflicts: number }>;
+  };
   /** Atomic one-use recovery-code verifier, shared by all server instances. */
   saveRecoveryCode?(accountKey: string, verifier: string, expiresAt: string): Promise<void>;
   consumeRecoveryCode?(accountKey: string, verifier: string): Promise<boolean>;
+  getCommunityPostTranslation?(cacheKey: string): Promise<CommunityPostTranslationCacheRecord | null>;
+  claimCommunityPostTranslation?(
+    identity: Pick<CommunityPostTranslationCacheRecord, 'cacheKey' | 'postId' | 'sourceHash' | 'sourceEditedAt' | 'targetLanguage'>,
+    leaseMs: number,
+    claimToken: string
+  ): Promise<boolean>;
+  saveCommunityPostTranslation?(record: CommunityPostTranslationCacheRecord, claimToken: string): Promise<void>;
+  releaseCommunityPostTranslation?(cacheKey: string, claimToken: string): Promise<void>;
 }
 
 export function createSocialStore(options?: {
@@ -284,12 +341,18 @@ export function createSocialStore(options?: {
   chatsFilePath?: string;
   commentsFilePath?: string;
   tombstonesFilePath?: string;
+  groupsFilePath?: string;
+  groupMembershipsFilePath?: string;
+  messageHidesFilePath?: string;
   durableAdapter?: SocialDurableAdapter;
 }) {
   const profilesFilePath = options?.profilesFilePath;
   const postsFilePath = options?.postsFilePath;
   const chatsFilePath = options?.chatsFilePath;
   const commentsFilePath = options?.commentsFilePath;
+  const groupsFilePath = options?.groupsFilePath || (chatsFilePath ? chatsFilePath.replace(/social-chats\.json$/, 'social-groups.json') : undefined);
+  const groupMembershipsFilePath = options?.groupMembershipsFilePath || (chatsFilePath ? chatsFilePath.replace(/social-chats\.json$/, 'social-group-memberships.json') : undefined);
+  const messageHidesFilePath = options?.messageHidesFilePath || (chatsFilePath ? chatsFilePath.replace(/social-chats\.json$/, 'social-message-hides.json') : undefined);
   const tombstonesFilePath =
     options?.tombstonesFilePath ||
     (postsFilePath ? postsFilePath.replace(/social-posts\.json$/, 'social-tombstones.json') : undefined);
@@ -312,6 +375,9 @@ export function createSocialStore(options?: {
   let posts: StoredPost[] = [];
   let chatMessages: StoredChatMessage[] = [];
   let postComments: StoredPostComment[] = [];
+  let chatGroups: StoredChatGroup[] = [];
+  let groupMemberships: StoredChatGroupMembership[] = [];
+  let messageHides: StoredChatMessageHide[] = [];
 
   const readJsonArray = (filePath?: string): unknown[] => {
     if (!filePath) return [];
@@ -325,6 +391,9 @@ export function createSocialStore(options?: {
     if (filePath && filePath === chatsFilePath) return 'chats';
     if (filePath && filePath === commentsFilePath) return 'comments';
     if (filePath && filePath === tombstonesFilePath) return 'tombstones';
+    if (filePath && filePath === groupsFilePath) return 'groups';
+    if (filePath && filePath === groupMembershipsFilePath) return 'groupMemberships';
+    if (filePath && filePath === messageHidesFilePath) return 'messageHides';
     return undefined;
   };
 
@@ -333,9 +402,44 @@ export function createSocialStore(options?: {
     const snapshot = JSON.parse(JSON.stringify(data)) as unknown;
     pendingPersistence = pendingPersistence
       .then(async () => {
-        const version = normalizeDurableVersion(
-          await durableAdapter.save(collection, snapshot)
-        );
+        let savedVersion: unknown;
+        if (durableAdapter.saveIfVersion && durableAdapter.loadCollectionIfChanged) {
+          let expectedVersion = knownDurableVersions[collection];
+          let candidate = snapshot;
+          for (let attempt = 0; attempt < 8; attempt += 1) {
+            if (expectedVersion === undefined) {
+              const initial = await durableAdapter.loadCollectionIfChanged(collection, undefined);
+              expectedVersion = initial.version;
+              const merged = mergeSnapshots(
+                { [collection]: initial.payload },
+                { [collection]: candidate },
+              );
+              candidate = merged[collection];
+            }
+            const saved = await durableAdapter.saveIfVersion(
+              collection,
+              candidate,
+              expectedVersion === null ? null : expectedVersion,
+            );
+            if (saved.saved) {
+              savedVersion = saved.version;
+              break;
+            }
+            const latest = await durableAdapter.loadCollectionIfChanged(collection, expectedVersion);
+            const merged = mergeSnapshots(
+              { [collection]: latest.payload },
+              { [collection]: candidate },
+            );
+            candidate = merged[collection];
+            expectedVersion = latest.version;
+          }
+          if (savedVersion === undefined) {
+            throw new Error(`Durable ${collection} changed concurrently too many times.`);
+          }
+        } else {
+          savedVersion = await durableAdapter.save(collection, snapshot);
+        }
+        const version = normalizeDurableVersion(savedVersion);
         if (version !== undefined) knownDurableVersions[collection] = version;
       })
       .catch((err) => {
@@ -455,12 +559,16 @@ export function createSocialStore(options?: {
           ...(typeof p.updatedAt === 'string' && !Number.isNaN(Date.parse(p.updatedAt))
             ? { updatedAt: new Date(p.updatedAt).toISOString() }
             : {}),
+          ...(typeof p.editedAt === 'string' && !Number.isNaN(Date.parse(p.editedAt))
+            ? { editedAt: new Date(p.editedAt).toISOString() }
+            : {}),
         };
       })
       .filter((p) => Boolean(p.title || p.text || p.imageDataUrl || p.video) && !tombstones.posts.has(p.id));
 
     chatMessages = rawArray('chats', chatsFilePath)
-      .slice(0, MAX_CHAT_MESSAGES)
+      // Hidden and archived messages are retained for owner recovery; do not
+      // truncate the administrative history during reload.
       .filter((item): item is Record<string, unknown> =>
         Boolean(item && typeof item === 'object' && !Array.isArray(item))
       )
@@ -472,6 +580,7 @@ export function createSocialStore(options?: {
         recipientKey: sanitizeTextField(m.recipientKey, 80),
         recipientName: sanitizeTextField(m.recipientName, 100) || 'مستخدم',
         text: sanitizeTextField(m.text, 1200),
+        ...(sanitizeTextField(m.groupId, 80) ? { groupId: sanitizeTextField(m.groupId, 80) } : {}),
         createdAt:
           typeof m.createdAt === 'string' && !Number.isNaN(Date.parse(m.createdAt))
             ? new Date(m.createdAt).toISOString()
@@ -480,8 +589,56 @@ export function createSocialStore(options?: {
         ...(typeof m.readAt === 'string' && !Number.isNaN(Date.parse(m.readAt))
           ? { readAt: new Date(m.readAt).toISOString() }
           : {}),
+        ...(m.readBy && typeof m.readBy === 'object' && !Array.isArray(m.readBy)
+          ? { readBy: Object.fromEntries(Object.entries(m.readBy as Record<string, unknown>).filter(([key, value]) => sanitizeTextField(key, 80) && typeof value === 'string' && !Number.isNaN(Date.parse(value))).map(([key, value]) => [sanitizeTextField(key, 80), new Date(String(value)).toISOString()])) }
+          : {}),
+        ...(typeof m.hiddenForEveryoneAt === 'string' && !Number.isNaN(Date.parse(m.hiddenForEveryoneAt))
+          ? { hiddenForEveryoneAt: new Date(m.hiddenForEveryoneAt).toISOString() }
+          : {}),
+        ...(m.hiddenByKey ? { hiddenByKey: sanitizeTextField(m.hiddenByKey, 80) } : {}),
+        ...(typeof m.updatedAt === 'string' && !Number.isNaN(Date.parse(m.updatedAt))
+          ? { updatedAt: new Date(m.updatedAt).toISOString() }
+          : {}),
       }))
-      .filter((m) => Boolean(m.senderKey && m.recipientKey && m.text) && !tombstones.chats.has(m.id));
+      .filter((m) => Boolean(m.senderKey && (m.recipientKey || m.groupId) && m.text) && !tombstones.chats.has(m.id));
+
+    chatGroups = rawArray('groups', groupsFilePath)
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+      .map((g) => ({
+        id: sanitizeTextField(g.id, 80),
+        title: sanitizeTextField(g.title, 80),
+        createdByKey: sanitizeTextField(g.createdByKey, 80),
+        createdAt: typeof g.createdAt === 'string' && !Number.isNaN(Date.parse(g.createdAt)) ? new Date(g.createdAt).toISOString() : new Date().toISOString(),
+        updatedAt: typeof g.updatedAt === 'string' && !Number.isNaN(Date.parse(g.updatedAt)) ? new Date(g.updatedAt).toISOString() : new Date().toISOString(),
+      }))
+      .filter((g) => Boolean(g.id && g.title && g.createdByKey));
+
+    groupMemberships = rawArray('groupMemberships', groupMembershipsFilePath)
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+      .map((m) => ({
+        id: sanitizeTextField(m.id, 180),
+        groupId: sanitizeTextField(m.groupId, 80),
+        userKey: sanitizeTextField(m.userKey, 80),
+        role: m.role === 'owner' ? 'owner' as const : 'member' as const,
+        status: m.status === 'removed'
+          ? 'removed' as const
+          : m.status === 'left'
+            ? 'left' as const
+            : 'active' as const,
+        createdAt: typeof m.createdAt === 'string' && !Number.isNaN(Date.parse(m.createdAt)) ? new Date(m.createdAt).toISOString() : new Date().toISOString(),
+        updatedAt: typeof m.updatedAt === 'string' && !Number.isNaN(Date.parse(m.updatedAt)) ? new Date(m.updatedAt).toISOString() : new Date().toISOString(),
+      }))
+      .filter((m) => Boolean(m.id && m.groupId && m.userKey));
+
+    messageHides = rawArray('messageHides', messageHidesFilePath)
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+      .map((h) => ({
+        id: sanitizeTextField(h.id, 180),
+        messageId: sanitizeTextField(h.messageId, 80),
+        userKey: sanitizeTextField(h.userKey, 80),
+        createdAt: typeof h.createdAt === 'string' && !Number.isNaN(Date.parse(h.createdAt)) ? new Date(h.createdAt).toISOString() : new Date().toISOString(),
+      }))
+      .filter((h) => Boolean(h.id && h.messageId && h.userKey));
 
     postComments = rawArray('comments', commentsFilePath)
       .slice(0, MAX_POST_COMMENTS)
@@ -511,6 +668,9 @@ export function createSocialStore(options?: {
     posts: [...posts],
     chats: [...chatMessages],
     comments: [...postComments],
+    groups: [...chatGroups],
+    groupMemberships: [...groupMemberships],
+    messageHides: [...messageHides],
     tombstones: {
       posts: [...tombstones.posts],
       comments: [...tombstones.comments],
@@ -554,6 +714,32 @@ export function createSocialStore(options?: {
             else if (itemIsDefault === existingIsDefault && itemTime(item) >= itemTime(existing)) {
               byId.set(id, item);
             }
+          } else if (key === 'chats') {
+            const winner = itemTime(item) >= itemTime(existing) ? item : existing;
+            const loser = winner === item ? existing : item;
+            const readBy: Record<string, string> = {
+              ...((loser.readBy && typeof loser.readBy === 'object' && !Array.isArray(loser.readBy))
+                ? loser.readBy as Record<string, string> : {}),
+              ...((winner.readBy && typeof winner.readBy === 'object' && !Array.isArray(winner.readBy))
+                ? winner.readBy as Record<string, string> : {}),
+            };
+            for (const [reader, readAt] of Object.entries(
+              (loser.readBy && typeof loser.readBy === 'object' && !Array.isArray(loser.readBy))
+                ? loser.readBy as Record<string, string> : {}
+            )) {
+              const prior = readBy[reader];
+              if (!prior || (Date.parse(readAt) || 0) > (Date.parse(prior) || 0)) readBy[reader] = readAt;
+            }
+            const latestReadAt = [winner.readAt, loser.readAt]
+              .filter((value): value is string => typeof value === 'string')
+              .sort((a, b) => (Date.parse(b) || 0) - (Date.parse(a) || 0))[0];
+            byId.set(id, {
+              ...loser,
+              ...winner,
+              ...(Object.keys(readBy).length ? { readBy } : {}),
+              ...(latestReadAt ? { readAt: latestReadAt } : {}),
+              ...(winner.status === 'read' || loser.status === 'read' ? { status: 'read' } : {}),
+            });
           } else if (itemTime(item) >= itemTime(existing)) {
             byId.set(id, item);
           }
@@ -580,6 +766,9 @@ export function createSocialStore(options?: {
       posts: drop(mergeList('posts', 'id'), mergedTombstones.posts),
       chats: drop(mergeList('chats', 'id'), mergedTombstones.chats),
       comments: drop(mergeList('comments', 'id'), mergedTombstones.comments),
+      groups: mergeList('groups', 'id'),
+      groupMemberships: mergeList('groupMemberships', 'id'),
+      messageHides: mergeList('messageHides', 'id'),
       tombstones: mergedTombstones,
     };
   };
@@ -589,6 +778,9 @@ export function createSocialStore(options?: {
     writeJsonArray(postsFilePath, posts, 'posts');
     writeJsonArray(chatsFilePath, chatMessages, 'chats');
     writeJsonArray(commentsFilePath, postComments, 'comments');
+    writeJsonArray(groupsFilePath, chatGroups, 'groups');
+    writeJsonArray(groupMembershipsFilePath, groupMemberships, 'groupMemberships');
+    writeJsonArray(messageHidesFilePath, messageHides, 'messageHides');
     persistTombstones();
   };
 
@@ -780,7 +972,7 @@ export function createSocialStore(options?: {
       const aPinned = Boolean(a.isPinned);
       const bPinned = Boolean(b.isPinned);
       if (aPinned !== bPinned) return aPinned ? -1 : 1;
-      return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+      return Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id);
     });
   };
 
@@ -899,10 +1091,10 @@ export function createSocialStore(options?: {
    */
   const importSnapshotMerge = (
     raw: Partial<Record<SocialCollectionName, unknown>>,
-    options?: { resurrectFromBackup?: boolean }
-  ): { profiles: number; posts: number; comments: number; chats: number } => {
+    options?: { restoreSelection?: Partial<Record<'posts' | 'comments' | 'chats', readonly string[]>> }
+  ): { profiles: number; posts: number; comments: number; chats: number; groups: number } => {
     let current = snapshotRaw();
-    if (options?.resurrectFromBackup) {
+    if (options?.restoreSelection) {
       const backupTombstones = raw?.tombstones && typeof raw.tombstones === 'object'
         ? raw.tombstones as Record<string, unknown>
         : {};
@@ -921,9 +1113,9 @@ export function createSocialStore(options?: {
         );
       };
       const restoreIds = {
-        posts: activeBackupIds('posts'),
-        comments: activeBackupIds('comments'),
-        chats: activeBackupIds('chats'),
+        posts: new Set([...activeBackupIds('posts')].filter((id) => options.restoreSelection?.posts?.includes(id))),
+        comments: new Set([...activeBackupIds('comments')].filter((id) => options.restoreSelection?.comments?.includes(id))),
+        chats: new Set([...activeBackupIds('chats')].filter((id) => options.restoreSelection?.chats?.includes(id))),
       };
       const existingTombstones = current.tombstones && typeof current.tombstones === 'object'
         ? current.tombstones as Record<string, unknown>
@@ -949,6 +1141,7 @@ export function createSocialStore(options?: {
       posts: posts.length,
       comments: postComments.length,
       chats: chatMessages.length,
+      groups: chatGroups.length,
     };
   };
 
@@ -990,10 +1183,14 @@ export function createSocialStore(options?: {
         } else if (decoded.t) {
           // Cursor post was deleted: resume after its position in sort order.
           const cursorPinned = decoded.p === 1;
+          const cursorTime = Date.parse(decoded.t);
+          const cursorId = typeof decoded.id === 'string' ? decoded.id : '';
           const after = sorted.findIndex((post) => {
             const pinned = Boolean(post.isPinned);
             if (pinned !== cursorPinned) return cursorPinned && !pinned;
-            return post.createdAt < decoded.t!;
+            const postTime = Date.parse(post.createdAt);
+            if (postTime !== cursorTime) return postTime < cursorTime;
+            return cursorId ? post.id.localeCompare(cursorId) < 0 : false;
           });
           start = after >= 0 ? after : sorted.length;
         }
@@ -1014,6 +1211,31 @@ export function createSocialStore(options?: {
   /** Real server-side pagination for the feed (pinned first, then newest). */
   const listPostsPage = (params?: { limit?: unknown; cursor?: unknown }) =>
     pageFromSorted(listPosts(), params);
+
+  /** Notification polling returns only text metadata, never image/video payloads. */
+  const listPostsNotificationPage = (params?: {
+    limit?: unknown;
+    cursor?: unknown;
+    since?: unknown;
+  }) => {
+    const sinceTime = typeof params?.since === 'string' ? Date.parse(params.since) : NaN;
+    const candidates = listPosts().filter((post) =>
+      !Number.isFinite(sinceTime) || Date.parse(post.createdAt) >= sinceTime
+    );
+    const page = pageFromSorted(candidates, params);
+    return {
+      ...page,
+      posts: page.posts.map((post) => ({
+        id: post.id,
+        authorKey: post.authorKey,
+        authorName: post.authorName,
+        ...(post.title ? { title: post.title.slice(0, 120) } : {}),
+        text: post.text.slice(0, 96),
+        createdAt: post.createdAt,
+        ...(post.isPinned ? { isPinned: true } : {}),
+      })),
+    };
+  };
 
   /** Shorts/Reels: only posts that carry a video, same cursor scheme. */
   const listShortsPage = (params?: { limit?: unknown; cursor?: unknown }) =>
@@ -1179,6 +1401,7 @@ export function createSocialStore(options?: {
         ? Boolean(params.isPinned)
         : target.isPinned;
 
+    const editedAt = new Date().toISOString();
     const updated: StoredPost = {
       ...target,
       authorName: nextAuthorName,
@@ -1187,7 +1410,8 @@ export function createSocialStore(options?: {
       ...(nextImage ? { imageDataUrl: nextImage } : {}),
       ...(nextVideo ? { video: nextVideo } : {}),
       ...(nextPinned ? { isPinned: true } : {}),
-      updatedAt: new Date().toISOString(),
+      updatedAt: editedAt,
+      editedAt,
     };
     if (!nextImage) delete updated.imageDataUrl;
     if (!nextVideo) delete updated.video;
@@ -1376,15 +1600,76 @@ export function createSocialStore(options?: {
   };
 
   // ---------------- Internal Participant-Isolated Chat ----------------
+  const activeMembership = (groupId: string, userKey: string) =>
+    groupMemberships.find((m) => m.groupId === groupId && m.userKey === userKey && m.status === 'active');
+  const isGroupMember = (groupId: string, userKey: string): boolean => Boolean(activeMembership(
+    sanitizeTextField(groupId, 80), sanitizeTextField(userKey, 80)
+  ));
+  const groupMemberKeys = (groupId: string): string[] => groupMemberships
+    .filter((m) => m.groupId === groupId && m.status === 'active')
+    .map((m) => m.userKey);
+  const persistGroupData = () => {
+    writeJsonArray(groupsFilePath, chatGroups, 'groups');
+    writeJsonArray(groupMembershipsFilePath, groupMemberships, 'groupMemberships');
+  };
+  const hiddenForCaller = (msg: StoredChatMessage, callerKey: string) =>
+    Boolean(msg.hiddenForEveryoneAt || messageHides.some((h) => h.messageId === msg.id && h.userKey === callerKey));
+
+  const createGroup = (params: { callerKey: string; title?: unknown; memberKeys?: unknown }): StoredChatGroup => {
+    const callerKey = sanitizeTextField(params.callerKey, 80);
+    const title = sanitizeTextField(params.title, 80);
+    if (!callerKey || !title) throw new Error('اسم المجموعة مطلوب.');
+    const requested = Array.isArray(params.memberKeys) ? params.memberKeys : [];
+    const keys = [...new Set([callerKey, ...requested.map((key) => sanitizeTextField(key, 80)).filter(Boolean)])].slice(0, 100);
+    if (keys.length < 2) throw new Error('اختر عضواً واحداً على الأقل لإنشاء مجموعة.');
+    const now = new Date().toISOString();
+    const group: StoredChatGroup = {
+      id: `grp_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`,
+      title,
+      createdByKey: callerKey,
+      createdAt: now,
+      updatedAt: now,
+    };
+    chatGroups.push(group);
+    groupMemberships.push(...keys.map((userKey) => ({
+      id: `${group.id}:${userKey}`,
+      groupId: group.id,
+      userKey,
+      role: userKey === callerKey ? 'owner' as const : 'member' as const,
+      status: 'active' as const,
+      createdAt: now,
+      updatedAt: now,
+    })));
+    persistGroupData();
+    return group;
+  };
+
+  const listGroupsForOwner = () => chatGroups.map((group) => {
+    const members = groupMemberships.filter((m) => m.groupId === group.id);
+    const messages = chatMessages.filter((m) => m.groupId === group.id);
+    const latest = [...messages].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+    return {
+      ...group,
+      participants: members.map((m) => ({
+        userKey: m.userKey,
+        name: profiles.get(m.userKey)?.operatorName || m.userKey,
+        role: m.role,
+        status: m.status,
+      })),
+      messageCount: messages.length,
+      lastActivityAt: latest?.createdAt || group.createdAt,
+    };
+  }).sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt));
+
   const listThreadsForCaller = (callerKey: string): ChatThreadSummary[] => {
     const threadMap = new Map<string, ChatThreadSummary>();
     for (const msg of chatMessages) {
+      if (msg.groupId || hiddenForCaller(msg, callerKey)) continue;
       if (msg.senderKey !== callerKey && msg.recipientKey !== callerKey) continue;
       const isOutgoing = msg.senderKey === callerKey;
       const peerKey = isOutgoing ? msg.recipientKey : msg.senderKey;
       const peerNameRaw = isOutgoing ? msg.recipientName : msg.senderName;
       const peerProf = profiles.get(peerKey);
-
       const existing = threadMap.get(peerKey);
       const isUnread = !isOutgoing && msg.status !== 'read';
       if (!existing) {
@@ -1396,172 +1681,225 @@ export function createSocialStore(options?: {
           lastMessageText: msg.text,
           lastMessageAt: msg.createdAt,
           unreadCount: isUnread ? 1 : 0,
+          kind: 'direct',
         });
       } else {
-        if (new Date(msg.createdAt).getTime() >= new Date(existing.lastMessageAt).getTime()) {
+        if (Date.parse(msg.createdAt) >= Date.parse(existing.lastMessageAt)) {
           existing.lastMessageText = msg.text;
           existing.lastMessageAt = msg.createdAt;
         }
         if (isUnread) existing.unreadCount += 1;
       }
     }
-
-    return Array.from(threadMap.values()).sort(
-      (a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime()
-    );
+    for (const group of chatGroups) {
+      if (!isGroupMember(group.id, callerKey)) continue;
+      const visible = chatMessages.filter((m) => m.groupId === group.id && !hiddenForCaller(m, callerKey));
+      const last = [...visible].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+      const memberKeys = groupMemberKeys(group.id);
+      threadMap.set(`group:${group.id}`, {
+        peerKey: `group:${group.id}`,
+        peerName: group.title,
+        groupId: group.id,
+        participantKeys: memberKeys,
+        participantCount: memberKeys.length,
+        lastMessageText: last?.text || '',
+        lastMessageAt: last?.createdAt || group.createdAt,
+        unreadCount: visible.filter((m) => m.senderKey !== callerKey && !m.readBy?.[callerKey]).length,
+        kind: 'group',
+      });
+    }
+    return Array.from(threadMap.values()).sort((a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt));
   };
 
-  const getThreadMessages = (params: {
-    callerKey: string;
-    peerKey: string;
-  }): StoredChatMessage[] => {
+  const getThreadMessages = (params: { callerKey: string; peerKey: string }): StoredChatMessage[] => {
     const caller = sanitizeTextField(params.callerKey, 80);
     const peer = sanitizeTextField(params.peerKey, 80);
     if (!caller || !peer) return [];
-    // Strict participant-only filter: messages MUST involve BOTH caller and peer
-    return chatMessages
-      .filter(
-        (m) =>
-          (m.senderKey === caller && m.recipientKey === peer) ||
-          (m.senderKey === peer && m.recipientKey === caller)
-      )
-      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+    return chatMessages.filter((m) => !m.groupId && !hiddenForCaller(m, caller) && (
+      (m.senderKey === caller && m.recipientKey === peer) || (m.senderKey === peer && m.recipientKey === caller)
+    )).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   };
 
-  /** Latest page first-load; `beforeId` walks to older messages (chat scroll-up). */
-  const getThreadMessagesPage = (params: {
-    callerKey: string;
-    peerKey: string;
-    limit?: unknown;
-    beforeId?: unknown;
-  }): { messages: StoredChatMessage[]; hasMore: boolean; nextBeforeId: string | null; total: number } => {
+  const getGroupMessages = (params: { callerKey: string; groupId: string; limit?: unknown; beforeId?: unknown }) => {
+    const caller = sanitizeTextField(params.callerKey, 80);
+    const groupId = sanitizeTextField(params.groupId, 80);
+    if (!isGroupMember(groupId, caller)) return { ok: false as const, status: 403 as const, messages: [], hasMore: false, nextBeforeId: null, total: 0 };
+    const all = chatMessages.filter((m) => m.groupId === groupId && !hiddenForCaller(m, caller)).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    const limit = clampVideoInt(params.limit, 1, 100, 40);
+    const beforeId = sanitizeTextField(params.beforeId, 64);
+    let end = all.length;
+    if (beforeId) { const idx = all.findIndex((m) => m.id === beforeId); if (idx >= 0) end = idx; }
+    const start = Math.max(0, end - limit);
+    const messages = all.slice(start, end);
+    return { ok: true as const, status: 200 as const, messages, hasMore: start > 0, nextBeforeId: start > 0 && messages.length ? messages[0].id : null, total: all.length };
+  };
+
+  const getThreadMessagesPage = (params: { callerKey: string; peerKey: string; limit?: unknown; beforeId?: unknown }) => {
     const all = getThreadMessages(params);
     const limit = clampVideoInt(params.limit, 1, 100, 40);
     const beforeId = sanitizeTextField(params.beforeId, 64);
     let end = all.length;
-    if (beforeId) {
-      const idx = all.findIndex((m) => m.id === beforeId);
-      if (idx >= 0) end = idx;
-    }
+    if (beforeId) { const idx = all.findIndex((m) => m.id === beforeId); if (idx >= 0) end = idx; }
     const start = Math.max(0, end - limit);
     const messages = all.slice(start, end);
-    return {
-      messages,
-      hasMore: start > 0,
-      nextBeforeId: start > 0 && messages.length > 0 ? messages[0].id : null,
-      total: all.length,
-    };
+    return { messages, hasMore: start > 0, nextBeforeId: start > 0 && messages.length > 0 ? messages[0].id : null, total: all.length };
   };
 
-  const sendMessage = (params: {
-    callerKey: string;
-    senderName?: unknown;
-    recipientKey?: unknown;
-    recipientName?: unknown;
-    text?: unknown;
-    clientTempId?: unknown;
-  }): StoredChatMessage => {
+  const sendMessage = (params: { callerKey: string; senderName?: unknown; recipientKey?: unknown; recipientName?: unknown; text?: unknown; clientTempId?: unknown }): StoredChatMessage => {
     const senderKey = sanitizeTextField(params.callerKey, 80);
     const recipientKey = sanitizeTextField(params.recipientKey, 80);
     const text = sanitizeTextField(params.text, 1200);
-    if (!senderKey || !recipientKey || !text) {
-      throw new Error('بيانات الرسالة غير مكتملة.');
-    }
-    if (senderKey === recipientKey) {
-      throw new Error('لا يمكن إرسال رسالة لنفس الحساب.');
-    }
-    if (containsProfanity(text, 'chat')) {
-      throw new Error('تعذر إرسال الرسالة لاحتوائها على ألفاظ محظورة وفق فلتر المحادثات.');
-    }
-
+    if (!senderKey || !recipientKey || !text) throw new Error('بيانات الرسالة غير مكتملة.');
+    if (senderKey === recipientKey) throw new Error('لا يمكن إرسال رسالة لنفس الحساب.');
+    if (containsProfanity(text, 'chat')) throw new Error('تعذر إرسال الرسالة لاحتوائها على ألفاظ محظورة وفق فلتر المحادثات.');
     const cleanTempId = sanitizeTextField(params.clientTempId, 64);
     if (cleanTempId) {
-      const existingDup = chatMessages.find(
-        (m) => m.senderKey === senderKey && m.clientTempId === cleanTempId
-      );
+      const existingDup = chatMessages.find((m) => !m.groupId && m.senderKey === senderKey && m.clientTempId === cleanTempId);
       if (existingDup) return existingDup;
     }
-
     const senderProfile = profiles.get(senderKey);
     const recipientProfile = profiles.get(recipientKey);
     const msg: StoredChatMessage = {
       id: `msg_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
       ...(cleanTempId ? { clientTempId: cleanTempId } : {}),
       senderKey,
-      senderName:
-        senderProfile?.operatorName || sanitizeTextField(params.senderName, 100) || 'مستخدم',
+      senderName: senderProfile?.operatorName || sanitizeTextField(params.senderName, 100) || 'مستخدم',
       recipientKey,
-      recipientName:
-        recipientProfile?.operatorName ||
-        sanitizeTextField(params.recipientName, 100) ||
-        recipientKey,
+      recipientName: recipientProfile?.operatorName || sanitizeTextField(params.recipientName, 100) || recipientKey,
       text,
       createdAt: new Date().toISOString(),
       status: 'delivered',
     };
-
     chatMessages.push(msg);
-    const ownMessages = chatMessages.filter((m) => m.senderKey === senderKey);
-    if (ownMessages.length > 400) {
-      const overflowIds = new Set(ownMessages.slice(0, ownMessages.length - 400).map((m) => m.id));
-      chatMessages = chatMessages.filter((m) => !overflowIds.has(m.id));
-    }
-    if (chatMessages.length > MAX_CHAT_MESSAGES) {
-      chatMessages = chatMessages.slice(-MAX_CHAT_MESSAGES);
-    }
     writeJsonArray(chatsFilePath, chatMessages, 'chats');
     return msg;
   };
 
-  const listAllChatMessages = (): StoredChatMessage[] => {
-    return [...chatMessages].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
+  const sendGroupMessage = (params: { callerKey: string; groupId: string; senderName?: unknown; text?: unknown; clientTempId?: unknown }): StoredChatMessage => {
+    const senderKey = sanitizeTextField(params.callerKey, 80);
+    const groupId = sanitizeTextField(params.groupId, 80);
+    const group = chatGroups.find((g) => g.id === groupId);
+    const text = sanitizeTextField(params.text, 1200);
+    if (!group || !isGroupMember(groupId, senderKey)) throw new Error('ليست لديك صلاحية إرسال رسائل في هذه المجموعة.');
+    if (!text) throw new Error('نص الرسالة مطلوب.');
+    if (containsProfanity(text, 'chat')) throw new Error('تعذر إرسال الرسالة لاحتوائها على ألفاظ محظورة وفق فلتر المحادثات.');
+    const cleanTempId = sanitizeTextField(params.clientTempId, 64);
+    if (cleanTempId) {
+      const existing = chatMessages.find((m) => m.groupId === groupId && m.senderKey === senderKey && m.clientTempId === cleanTempId);
+      if (existing) return existing;
+    }
+    const msg: StoredChatMessage = {
+      id: `msg_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+      ...(cleanTempId ? { clientTempId: cleanTempId } : {}),
+      senderKey,
+      senderName: profiles.get(senderKey)?.operatorName || sanitizeTextField(params.senderName, 100) || 'مستخدم',
+      recipientKey: '',
+      recipientName: group.title,
+      groupId,
+      text,
+      createdAt: new Date().toISOString(),
+      status: 'delivered',
+      readBy: {},
+    };
+    chatMessages.push(msg);
+    group.updatedAt = msg.createdAt;
+    persistGroupData();
+    writeJsonArray(chatsFilePath, chatMessages, 'chats');
+    return msg;
   };
 
-  const updateChatMessage = (params: {
-    messageId: string;
-    text?: unknown;
-  }): { ok: boolean; status: 200 | 400 | 404; message?: StoredChatMessage; error?: string } => {
+  const listAllChatMessages = (): Array<StoredChatMessage & { hiddenForMeBy: string[] }> =>
+    [...chatMessages]
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .map((message) => ({
+        ...message,
+        hiddenForMeBy: messageHides.filter((hide) => hide.messageId === message.id).map((hide) => hide.userKey),
+      }));
+
+  const updateChatMessage = (params: { messageId: string; text?: unknown }): { ok: boolean; status: 200 | 400 | 404; message?: StoredChatMessage; error?: string } => {
     const cleanId = sanitizeTextField(params.messageId, 80);
     const idx = chatMessages.findIndex((m) => m.id === cleanId);
     if (idx < 0) return { ok: false, status: 404, error: 'الرسالة غير موجودة.' };
-
     const nextText = sanitizeTextField(params.text, 1200);
     if (!nextText) return { ok: false, status: 400, error: 'نص الرسالة مطلوب.' };
-    if (containsProfanity(nextText, 'chat')) {
-      return { ok: false, status: 400, error: 'تعذر حفظ التعديل لاحتوائه على ألفاظ محظورة وفق فلتر المحادثات.' };
-    }
-
-    const updated: StoredChatMessage = {
-      ...chatMessages[idx],
-      text: nextText,
-    };
+    if (containsProfanity(nextText, 'chat')) return { ok: false, status: 400, error: 'تعذر حفظ التعديل لاحتوائه على ألفاظ محظورة وفق فلتر المحادثات.' };
+    const updated = { ...chatMessages[idx], text: nextText, updatedAt: new Date().toISOString() };
     chatMessages[idx] = updated;
     writeJsonArray(chatsFilePath, chatMessages, 'chats');
     return { ok: true, status: 200, message: updated };
   };
 
-  const deleteChatMessage = (messageId: string): boolean => {
-    const cleanId = sanitizeTextField(messageId, 80);
-    const beforeLen = chatMessages.length;
-    chatMessages = chatMessages.filter((m) => m.id !== cleanId);
-    if (chatMessages.length !== beforeLen) {
-      tombstones.chats.add(cleanId);
-      persistTombstones();
+  const hideChatMessage = (params: { messageId: string; callerKey: string; scope: 'me' | 'everyone' }): { ok: boolean; status: 200 | 403 | 404; error?: string } => {
+    const message = chatMessages.find((m) => m.id === sanitizeTextField(params.messageId, 80));
+    const caller = sanitizeTextField(params.callerKey, 80);
+    if (!message || message.hiddenForEveryoneAt) return { ok: false, status: 404, error: 'الرسالة غير متاحة.' };
+    const participant = message.groupId ? isGroupMember(message.groupId, caller) : message.senderKey === caller || message.recipientKey === caller;
+    if (!participant) return { ok: false, status: 403, error: 'ليست لديك صلاحية إخفاء هذه الرسالة.' };
+    if (params.scope === 'everyone') {
+      if (message.senderKey !== caller) return { ok: false, status: 403, error: 'حذف الرسالة لدى الجميع متاح لمرسلها فقط.' };
+      message.hiddenForEveryoneAt = new Date().toISOString();
+      message.hiddenByKey = caller;
+      message.updatedAt = message.hiddenForEveryoneAt;
       writeJsonArray(chatsFilePath, chatMessages, 'chats');
-      return true;
+      return { ok: true, status: 200 };
     }
-    return false;
+    if (!messageHides.some((h) => h.messageId === message.id && h.userKey === caller)) {
+      messageHides.push({ id: `${message.id}:${caller}`, messageId: message.id, userKey: caller, createdAt: new Date().toISOString() });
+      writeJsonArray(messageHidesFilePath, messageHides, 'messageHides');
+    }
+    return { ok: true, status: 200 };
+  };
+
+  const restoreChatMessage = (messageId: string): { ok: boolean; status: 200 | 404; message?: StoredChatMessage } => {
+    const message = chatMessages.find((m) => m.id === sanitizeTextField(messageId, 80));
+    if (!message) return { ok: false, status: 404 };
+    const changed = Boolean(message.hiddenForEveryoneAt) || messageHides.some((hide) => hide.messageId === message.id);
+    if (message.hiddenForEveryoneAt) {
+      delete message.hiddenForEveryoneAt;
+      delete message.hiddenByKey;
+    }
+    messageHides = messageHides.filter((hide) => hide.messageId !== message.id);
+    if (changed) {
+      message.updatedAt = new Date().toISOString();
+      writeJsonArray(chatsFilePath, chatMessages, 'chats');
+      writeJsonArray(messageHidesFilePath, messageHides, 'messageHides');
+    }
+    return { ok: true, status: 200, message };
+  };
+
+  // Legacy owner delete endpoint now archives the body instead of destroying it.
+  const deleteChatMessage = (messageId: string): boolean => {
+    const message = chatMessages.find((m) => m.id === sanitizeTextField(messageId, 80));
+    if (!message) return false;
+    message.hiddenForEveryoneAt = new Date().toISOString();
+    message.hiddenByKey = 'owner';
+    message.updatedAt = message.hiddenForEveryoneAt;
+    writeJsonArray(chatsFilePath, chatMessages, 'chats');
+    return true;
   };
 
   const markThreadRead = (callerKey: string, peerKey: string): number => {
     const now = new Date().toISOString();
     let count = 0;
     chatMessages = chatMessages.map((m) => {
-      if (m.recipientKey === callerKey && m.senderKey === peerKey && m.status !== 'read') {
+      if (!m.groupId && m.recipientKey === callerKey && m.senderKey === peerKey && m.status !== 'read') {
         count += 1;
-        return { ...m, status: 'read', readAt: now };
+        return { ...m, status: 'read', readAt: now, updatedAt: now };
+      }
+      return m;
+    });
+    if (count > 0) writeJsonArray(chatsFilePath, chatMessages, 'chats');
+    return count;
+  };
+
+  const markGroupRead = (callerKey: string, groupId: string): number => {
+    if (!isGroupMember(groupId, callerKey)) return 0;
+    const now = new Date().toISOString();
+    let count = 0;
+    chatMessages = chatMessages.map((m) => {
+      if (m.groupId === groupId && m.senderKey !== callerKey && !m.readBy?.[callerKey] && !hiddenForCaller(m, callerKey)) {
+        count += 1;
+        return { ...m, readBy: { ...(m.readBy || {}), [callerKey]: now }, updatedAt: now };
       }
       return m;
     });
@@ -1584,6 +1922,7 @@ export function createSocialStore(options?: {
     importSnapshotMerge,
     listPosts,
     listPostsPage,
+    listPostsNotificationPage,
     listShortsPage,
     createPost,
     updatePost,
@@ -1596,9 +1935,17 @@ export function createSocialStore(options?: {
     listThreadsForCaller,
     getThreadMessages,
     getThreadMessagesPage,
+    createGroup,
+    listGroupsForOwner,
+    isGroupMember,
+    getGroupMessages,
+    sendGroupMessage,
+    markGroupRead,
     listAllChatMessages,
     updateChatMessage,
     deleteChatMessage,
+    hideChatMessage,
+    restoreChatMessage,
     sendMessage,
     markThreadRead,
     initDurable,

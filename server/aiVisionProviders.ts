@@ -53,6 +53,8 @@ export interface AiVisionKeyEntry {
   apiKey: string;
   model?: string;
   label?: string;
+  /** Lower numbers are tried first; equal-priority keys rotate among themselves. */
+  priority?: number;
 }
 
 export type AiVisionFailureKind = 'quota' | 'auth' | 'other';
@@ -171,6 +173,7 @@ async function callOpenAiCompatible(
   const doFetch = p.fetchImpl ?? fetch;
   const res = await doFetch(baseUrl, {
     method: 'POST',
+    redirect: 'error',
     signal: AbortSignal.timeout(p.timeoutMs ?? 25_000),
     headers: {
       'Content-Type': 'application/json',
@@ -221,16 +224,26 @@ export async function callAiVisionJson(p: AiVisionCallParams): Promise<AiVisionC
     throw new AiVisionError('no-ai-vision-key', 'auth', 0);
   }
   const now = Date.now();
-  // Round-robin across ALL keys (several keys of the same provider
-  // included): each call starts from the next key so free limits are
-  // spread, then failover walks the rest in order.
-  const start = usable.length ? rotationCursor % usable.length : 0;
-  rotationCursor += 1;
-  const rotated = [...usable.slice(start), ...usable.slice(0, start)];
-  const ordered = [
-    ...rotated.filter((e) => !aiVisionKeyCoolingDown(e.id, now)),
-    ...rotated.filter((e) => aiVisionKeyCoolingDown(e.id, now)),
-  ];
+  // Keep priority groups in order (personal before shared fallback), while
+  // rotating keys inside each group to spread provider quotas.
+  const groups = new Map<number, AiVisionKeyEntry[]>();
+  for (const entry of usable) {
+    const priority = Number.isFinite(entry.priority) ? Number(entry.priority) : 0;
+    const group = groups.get(priority) ?? [];
+    group.push(entry);
+    groups.set(priority, group);
+  }
+  const rotation = rotationCursor++;
+  const ordered = [...groups.entries()]
+    .sort(([a], [b]) => a - b)
+    .flatMap(([, group]) => {
+      const start = rotation % group.length;
+      const rotated = [...group.slice(start), ...group.slice(0, start)];
+      return [
+        ...rotated.filter((entry) => !aiVisionKeyCoolingDown(entry.id, now)),
+        ...rotated.filter((entry) => aiVisionKeyCoolingDown(entry.id, now)),
+      ];
+    });
   let attempts = 0;
   let lastKind: AiVisionFailureKind = 'other';
   let lastMsg = '';

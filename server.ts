@@ -12,10 +12,15 @@ import { createGitHubUpdatesClient } from './server/githubUpdates.js';
 import { createEmailSummarySender } from './server/emailSummary.js';
 import {
   createComposioClient,
+  resolveTrustedComposioAiToolSlugs,
+  resolveTrustedComposioToolSlug,
   sanitizeComposioId,
   sanitizeToolkitSlug,
 } from './server/composioClient.js';
-import { createComposioAiAgent } from './server/composioAiAgent.js';
+import { resolveComposioReportSyncAction } from './server/composioReportSync.js';
+import {
+  createComposioAiAgent,
+} from './server/composioAiAgent.js';
 import {
   buildContentSecurityPolicy,
   createOwnerSessionStore,
@@ -42,10 +47,12 @@ import {
   verifyOperatorPasswordHash,
   isValidOperatorPassword,
   OPERATOR_PASSWORD_MIN_LENGTH,
+  OPERATOR_PASSWORD_MAX_LENGTH,
   toPublicTelemetryEvent,
 } from './server/telemetryStore.js';
 import {
   createTemplatesStore,
+  TemplateCapacityError,
   toPublicSharedTemplate,
 } from './server/templatesStore.js';
 import {
@@ -57,7 +64,7 @@ import {
   toPublicPost,
   type PublicPost,
 } from './server/socialStore.js';
-import { createWhatsAppSettingsStore } from './server/whatsappAlerts.js';
+import { createWhatsAppSettingsStore, isValidAiApiKey } from './server/whatsappAlerts.js';
 import {
   createWhatsAppImportStore,
   extractWhatsAppWebhookMessages,
@@ -70,14 +77,55 @@ import {
   MAX_MEDIA_RENDITION_BYTES,
 } from './server/mediaStore.js';
 import { createPostgresSocialAdapter } from './server/socialDurableStore.js';
+import { createCustomerSyncRepository } from './server/customerSyncStore.js';
+import { createHttpTransferMetrics } from './server/httpTransferMetrics.js';
+import { createCommunityPostReadStateStore } from './server/communityPostReadState.js';
+import { createCommunityPostTranslationCacheStore } from './server/communityPostTranslationCache.js';
+import { translateVisibleCommunityPost } from './server/communityPostTranslationController.js';
+import {
+  assignDashboardRole,
+  createDashboardRbacStore,
+  createDashboardRole,
+  DASHBOARD_PERMISSION_KEYS,
+  deleteDashboardRole,
+  getDashboardPermissions,
+  normalizeDashboardEmail,
+  removeDashboardRoleAssignment,
+  updateDashboardRole,
+} from './server/dashboardRbac.js';
+import {
+  createDashboardStaffAuthStore,
+  isDashboardOtpExpired,
+  isValidDashboardStaffPassword,
+  type DashboardStaffPasswordChallengePurpose,
+} from './server/dashboardStaffAuth.js';
 import {
   decryptAutomationSecret,
   encryptAutomationSecret,
 } from './server/automationSecrets.js';
 import {
+  BACKUP_ENCRYPTION_FORMAT,
+  BackupEncryptionConfigurationError,
+  decryptBackupSecret,
+  encryptBackupSecret,
+} from './server/backupCryptography.js';
+import {
+  createUserAiKeyStore,
+  MAX_USER_AI_KEYS,
+  toPublicUserAiKey,
+  USER_AI_KEY_PROVIDERS,
+  type UserAiKeyProvider,
+} from './server/userAiKeys.js';
+import { createUserAiKeyPostgresAdapter } from './server/userAiKeyPostgres.js';
+import {
   buildFullBackupEnvelope,
   parseFullBackupEnvelope,
+  parseFullBackupRestoreSelection,
 } from './server/fullBackup.js';
+import {
+  combineTelemetryBackupSnapshots,
+  selectSqlTelemetryRowsForRestore,
+} from './server/telemetrySqlBackup.js';
 import {
   mergeVoiceSearchHistories,
   mergeVoiceSearchHistoryMaps,
@@ -97,6 +145,7 @@ import {
 } from './server/envConfig.js';
 import { extractFlowmeterReadingFromImageServer } from './server/flowmeterVision.js';
 import { extractMeterFromImageServer } from './server/meterVision.js';
+import { hasCloudOcrConsent } from './server/aiVisionConsent.js';
 import { createTemplateWithAiServer } from './server/aiTemplate.js';
 import { aiMapColumns, aiSummarize, testAiVisionKeys } from './server/aiAssist.js';
 import {
@@ -119,9 +168,16 @@ import { getUsers, getOrCreateUser } from './src/db/users.ts';
 import {
   recordTelemetryEvent,
   getRecentTelemetryEvents,
+  getTelemetryEventsAfterCursor,
+  getTelemetryArchivePage,
+  getTelemetryEventById,
+  exportAllTelemetryEventsForBackup,
+  restoreMissingTelemetryEventsFromBackup,
   updateTelemetryEventById,
   deleteTelemetryEventById,
 } from './src/db/telemetry.ts';
+import { isSqlConfigured } from './src/db/index.ts';
+import { filterAndPageLocalEvents, mapSqlArchiveEvent } from './server/telemetryArchive.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -134,10 +190,12 @@ const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 async function startServer() {
   const serverEnv = resolveServerEnvConfig(process.env, OWNER_EMAIL);
   const app = express();
+  const localHttpTransferMetrics = createHttpTransferMetrics();
 
   app.disable('x-powered-by');
   // Single-hop proxy trust prevents client-spoofed X-Forwarded-For bypasses
   app.set('trust proxy', 1);
+  app.use(localHttpTransferMetrics.middleware);
 
   const rateLimiter = createRateLimiter(10_000);
   const takeRateLimitSlot = (key: string, maxAttempts: number, windowMs: number): boolean =>
@@ -406,6 +464,50 @@ async function startServer() {
   // (synced reports): without it data is forgotten on every Cloud Run
   // republish because the JSON files live in ephemeral /tmp.
   const socialDurableAdapter = createPostgresSocialAdapter();
+  const dashboardRbacDurableAdapter = socialDurableAdapter?.loadCollection && socialDurableAdapter.saveIfVersion
+    ? {
+        loadCollection: (_collection: 'dashboardRbac') => socialDurableAdapter.loadCollection!('dashboardRbac'),
+        ...(socialDurableAdapter.loadCollectionIfChanged
+          ? {
+              loadCollectionIfChanged: (_collection: 'dashboardRbac', knownVersion: string | null) =>
+                socialDurableAdapter.loadCollectionIfChanged!('dashboardRbac', knownVersion),
+            }
+          : {}),
+        saveIfVersion: (_collection: 'dashboardRbac', data: Parameters<NonNullable<typeof socialDurableAdapter.saveIfVersion>>[1], expectedVersion: string | null) =>
+          socialDurableAdapter.saveIfVersion!('dashboardRbac', data, expectedVersion),
+      }
+    : null;
+  const dashboardRbacStore = createDashboardRbacStore({
+    adapter: dashboardRbacDurableAdapter,
+    ...(!dashboardRbacDurableAdapter && !process.env.K_SERVICE
+      ? { filePath: path.join(serverDataDir, 'dashboard-rbac.json') }
+      : {}),
+    disabled: Boolean(process.env.K_SERVICE) && !dashboardRbacDurableAdapter,
+  });
+  const dashboardStaffAuthDurableAdapter = socialDurableAdapter?.loadCollection && socialDurableAdapter.saveIfVersion
+    ? {
+        loadCollection: () => socialDurableAdapter.loadCollection!('dashboardStaffAuth'),
+        ...(socialDurableAdapter.loadCollectionIfChanged
+          ? { loadCollectionIfChanged: (_collection: 'dashboardStaffAuth', knownVersion: string | null) => socialDurableAdapter.loadCollectionIfChanged!('dashboardStaffAuth', knownVersion) }
+          : {}),
+        saveIfVersion: (_collection: 'dashboardStaffAuth', data: Parameters<NonNullable<typeof socialDurableAdapter.saveIfVersion>>[1], expectedVersion: string | null) => socialDurableAdapter.saveIfVersion!('dashboardStaffAuth', data, expectedVersion),
+      }
+    : null;
+  const dashboardStaffAuthStore = createDashboardStaffAuthStore({
+    adapter: dashboardStaffAuthDurableAdapter,
+    ...(!dashboardStaffAuthDurableAdapter && !process.env.K_SERVICE
+      ? { filePath: path.join(serverDataDir, 'dashboard-staff-auth.json') }
+      : {}),
+    disabled: Boolean(process.env.K_SERVICE) && !dashboardStaffAuthDurableAdapter,
+  });
+  const accountScopedDurableAdapter = createUserAiKeyPostgresAdapter();
+  const userAiKeyStore = createUserAiKeyStore({
+    durableAdapter: accountScopedDurableAdapter,
+  });
+  const communityPostReadStateStore = createCommunityPostReadStateStore({
+    filePath: path.join(serverDataDir, 'community-post-read-state.json'),
+    durableAdapter: accountScopedDurableAdapter,
+  });
   const bigDataDurableAdapter = socialDurableAdapter
     ? {
         loadCollection: (collection: string) =>
@@ -495,7 +597,75 @@ async function startServer() {
     chatsFilePath: path.join(serverDataDir, 'social-chats.json'),
     commentsFilePath: path.join(serverDataDir, 'social-comments.json'),
     tombstonesFilePath: path.join(serverDataDir, 'social-tombstones.json'),
+    groupsFilePath: path.join(serverDataDir, 'social-groups.json'),
+    groupMembershipsFilePath: path.join(serverDataDir, 'social-group-memberships.json'),
+    messageHidesFilePath: path.join(serverDataDir, 'social-message-hides.json'),
     ...(socialDurableAdapter ? { durableAdapter: socialDurableAdapter } : {}),
+  });
+  const requireDashboardPermission = async (
+    req: express.Request,
+    res: express.Response,
+    permission?: (typeof DASHBOARD_PERMISSION_KEYS)[number]
+  ) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const auth = resolveOwnerAuth(req);
+    if (!auth.session) {
+      res.status(401).json({ ok: false, error: 'يلزم تسجيل الدخول إلى لوحة التحكم.' });
+      return null;
+    }
+    const csrfValid = hasValidCsrfGuard({
+      method: req.method,
+      authSource: auth.authSource,
+      xRequestedWith: req.headers['x-requested-with'],
+      origin: getRequestOrigin(req),
+      isAllowedOrigin: (origin) => isAllowedOrigin(origin, req),
+    });
+    if (!csrfValid) {
+      res.status(403).json({ ok: false, error: 'تعذر التحقق من أمان الطلب للجلسة الحالية.' });
+      return null;
+    }
+    if (auth.session.isOwner) {
+      return { session: auth.session, permissions: [...DASHBOARD_PERMISSION_KEYS] as (typeof DASHBOARD_PERMISSION_KEYS)[number][] };
+    }
+    const stored = await dashboardRbacStore.read();
+    if (!stored.ok) {
+      res.status(stored.error === 'invalid' ? 500 : 503).json({
+        ok: false,
+        error: stored.error === 'invalid'
+          ? 'تعذر قراءة إعدادات أدوار لوحة التحكم؛ تم رفض الوصول.'
+          : 'تخزين أدوار لوحة التحكم غير متاح؛ تم رفض الوصول.',
+      });
+      return null;
+    }
+    const permissions = getDashboardPermissions(stored.state, auth.session.email);
+    if (permission && !permissions.includes(permission)) {
+      res.status(403).json({ ok: false, error: 'لا يملك هذا الحساب الصلاحية المطلوبة.' });
+      return null;
+    }
+    return { session: auth.session, permissions };
+  };
+  const durablePostTranslationAdapter = socialDurableAdapter?.getCommunityPostTranslation &&
+    socialDurableAdapter.claimCommunityPostTranslation &&
+    socialDurableAdapter.saveCommunityPostTranslation &&
+    socialDurableAdapter.releaseCommunityPostTranslation
+    ? {
+        get: (cacheKey: string) => socialDurableAdapter.getCommunityPostTranslation!(cacheKey),
+        claim: (
+          identity: Parameters<NonNullable<typeof socialDurableAdapter.claimCommunityPostTranslation>>[0],
+          leaseMs: number,
+          claimToken: string
+        ) => socialDurableAdapter.claimCommunityPostTranslation!(identity, leaseMs, claimToken),
+        save: (
+          record: Parameters<NonNullable<typeof socialDurableAdapter.saveCommunityPostTranslation>>[0],
+          claimToken: string
+        ) => socialDurableAdapter.saveCommunityPostTranslation!(record, claimToken),
+        release: (cacheKey: string, claimToken: string) =>
+          socialDurableAdapter.releaseCommunityPostTranslation!(cacheKey, claimToken),
+      }
+    : undefined;
+  const communityPostTranslationCache = createCommunityPostTranslationCacheStore({
+    filePath: path.join(serverDataDir, 'community-post-translations.json'),
+    ...(durablePostTranslationAdapter ? { durableAdapter: durablePostTranslationAdapter } : {}),
   });
   persistSecurityBansToDurable = (bans) => {
     if (!socialDurableAdapter) return;
@@ -529,6 +699,11 @@ async function startServer() {
     );
   }
   socialStore.ensureWelcomePost();
+  // Keep registered-user access and Dashboard status converged across server instances.
+  app.use('/api/dashboard', async (_req, _res, next) => {
+    await userRegistrationStore.refreshFromDurable().catch(() => undefined);
+    next();
+  });
   // Ban/unban state must converge across Cloud Run instances: a stale
   // instance otherwise keeps enforcing a lifted ban (and can save it back
   // over the unban). Unban tombstones make the merge newest-wins.
@@ -538,6 +713,7 @@ async function startServer() {
       void telemetryStore.refreshFromDurable().catch(() => undefined);
       void userWorkspacesStore.refreshFromDurable().catch(() => undefined);
       void userApprovalStore.refreshFromDurable().catch(() => undefined);
+      void userRegistrationStore.refreshFromDurable(true).catch(() => undefined);
       if (socialDurableAdapter.loadCollection) {
         void socialDurableAdapter.loadCollection('securityBans')
           .then((list) => { if (Array.isArray(list)) securityMonitor.importBans(list); })
@@ -596,6 +772,17 @@ async function startServer() {
       const apiKey = (process.env[meta.envKey] || '').trim();
       if (apiKey && !out.some((e) => e.apiKey === apiKey)) {
         out.push({ id: `env-${provider}`, provider: provider as AiVisionKeyEntry['provider'], apiKey });
+      }
+    }
+    return out;
+  };
+  const resolvedUserAiVisionKeys = async (callerKey: string): Promise<AiVisionKeyEntry[]> => {
+    const out: AiVisionKeyEntry[] = [];
+    for (const entry of await userAiKeyStore.list(callerKey)) {
+      if (!entry.enabled || !isAiVisionProvider(entry.provider)) continue;
+      const apiKey = decryptAutomationSecret(entry.keyEnc, serverEnv.dashboardSigningSecret);
+      if (apiKey) {
+        out.push({ id: `user-${entry.id}`, provider: entry.provider, apiKey, model: entry.model, label: entry.label, priority: 0 });
       }
     }
     return out;
@@ -686,9 +873,10 @@ async function startServer() {
     actorName: string;
     actorPhone?: string;
     deviceId: string;
-    actionType: 'COMMUNITY_POST_CREATE' | 'COMMUNITY_POST_UPDATE' | 'COMMUNITY_POST_DELETE';
+    actionType: 'COMMUNITY_POST_CREATE' | 'COMMUNITY_POST_UPDATE' | 'COMMUNITY_POST_DELETE' | 'COMMUNITY_GROUP_CREATE' | 'COMMUNITY_CHAT_SEND' | 'COMMUNITY_CHAT_HIDE';
     summary: string;
-    postId: string;
+    postId?: string;
+    targetId?: string;
   }) => {
     try {
       telemetryStore.recordEvent({
@@ -698,8 +886,12 @@ async function startServer() {
         actionType: params.actionType,
         actionSummary: params.summary,
         version: APP_VERSION,
-        reportId: params.postId,
-        metadata: { postId: params.postId, source: 'community' },
+        reportId: params.postId || params.targetId,
+        metadata: {
+          ...(params.postId ? { postId: params.postId } : {}),
+          ...(params.targetId ? { targetId: params.targetId } : {}),
+          source: 'community',
+        },
       });
     } catch {
       // Auditing must never break the mutation itself.
@@ -886,6 +1078,7 @@ async function startServer() {
     res: express.Response,
     requestedUserId?: string
   ): Promise<{ isOwner: boolean; scopedUserId?: string } | null> => {
+    await userRegistrationStore.refreshFromDurable().catch(() => undefined);
     const auth = resolveOwnerAuth(req);
     if (auth.session) {
       const csrfValid = hasValidCsrfGuard({
@@ -1064,7 +1257,7 @@ async function startServer() {
         ok: false,
         code:
           approval?.status === 'suspended' ? 'approval_suspended' : 'approval_required',
-        error: 'المزامنة غير مفعّلة لهذا الجهاز: يلزم إرسال طلب مزامنة بكلمة السر وموافقة المالك عليه.',
+        error: 'المزامنة غير مفعّلة لهذا الجهاز. سجّل الدخول بكلمة السر لربطه بالحساب.',
       });
       return null;
     }
@@ -1615,8 +1808,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   let activeOwnerOtp: { code: string; expiresAt: number; attempts: number } | null = null;
   let lastOwnerOtpSentAt = 0;
-  const userOtpStore = new Map<string, { code: string; expiresAt: number; attempts: number; lastSentAt: number }>();
-
   app.post('/api/dashboard/request-otp', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
@@ -1625,6 +1816,22 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         res.status(400).json({ ok: false, error: 'يرجى إدخال بريد إلكتروني صحيح.' });
+        return;
+      }
+
+      const genericOtpRequestMessage =
+        'إذا كان البريد يخص مالك النظام، فسيصل رمز التحقق عبر البريد عند تهيئة الخدمة وعملها.';
+      if (email !== OWNER_EMAIL) {
+        res.json({ ok: true, message: genericOtpRequestMessage });
+        return;
+      }
+
+      if (!serverEnv.emailConfigured) {
+        res.status(503).json({
+          ok: false,
+          errorCode: 'email_delivery_not_configured',
+          error: 'خدمة إرسال رموز التحقق بالبريد غير مهيأة على الخادم.',
+        });
         return;
       }
 
@@ -1640,24 +1847,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
 
-      // Check if user is the owner or a registered user
-      const isOwner = email === OWNER_EMAIL;
-      const registeredUser = userRegistrationStore.getByEmail(email);
-      if (!isOwner && (!registeredUser || registeredUser.status === 'suspended')) {
-        res.json({
-          ok: true,
-          message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
-        });
-        return;
-      }
-
-      if (isOwner) {
-
       const now = Date.now();
       if (now - lastOwnerOtpSentAt < 30_000) {
         res.json({
           ok: true,
-          message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
+          message: genericOtpRequestMessage,
         });
         return;
       }
@@ -1665,7 +1859,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       if (!takeRateLimitSlot('dashboard-otp-owner-hourly-global', 15, 60 * 60 * 1000, )) {
         res.json({
           ok: true,
-          message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
+          message: genericOtpRequestMessage,
         });
         return;
       }
@@ -1678,6 +1872,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         attempts: 0,
       };
 
+      let ownerEmailSent = false;
       try {
         const outcome = await emailSummarySender.sendSummaryEmail({
           recipient: OWNER_EMAIL,
@@ -1686,67 +1881,34 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         });
         if (!outcome.ok) {
           console.warn(`Owner OTP email not delivered: ${outcome.message}`);
+        } else {
+          ownerEmailSent = true;
         }
       } catch (err) {
         console.warn('Email dispatch warning:', err);
       }
 
+      if (!ownerEmailSent) {
+        activeOwnerOtp = null;
+        res.status(503).json({
+          ok: false,
+          errorCode: 'email_delivery_failed',
+          error: 'تعذر إرسال رمز التحقق. تحقق من إعداد البريد على الخادم.',
+        });
+        return;
+      }
+
       res.json({
         ok: true,
-        message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
+        message: 'تم إرسال رمز التحقق إلى بريد المالك.',
       });
-      } else {
-        // For registered users
-        const now = Date.now();
-        let userOtp = userOtpStore.get(email);
-        if (!userOtp) {
-          userOtp = { code: '', expiresAt: 0, attempts: 0, lastSentAt: 0 };
-        }
-        if (now - userOtp.lastSentAt < 30_000) {
-          res.status(429).json({
-            ok: false,
-            error: 'يرجى الانتظار 30 ثانية قبل إعادة إرسال كود التحقق.',
-          });
-          return;
-        }
-
-        if (!takeRateLimitSlot(`dashboard-otp-user-hourly:${email}`, 10, 60 * 60 * 1000)) {
-          res.json({ ok: true, message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.' });
-          return;
-        }
-
-        const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
-        userOtp.code = code;
-        userOtp.expiresAt = now + 15 * 60 * 1000;
-        userOtp.attempts = 0;
-        userOtp.lastSentAt = now;
-        userOtpStore.set(email, userOtp);
-
-        try {
-          const outcome = await emailSummarySender.sendSummaryEmail({
-            recipient: email,
-            subject: 'كود التحقق الآمن — نظام البلاغات',
-            body: `أهلاً بك.\n\nكود التحقق الخاص بك للوصول إلى لوحة التحكم هو:\n${code}\n\nصالح لمدة 15 دقيقة.`,
-          });
-          if (!outcome.ok) {
-            console.warn(`User OTP email not delivered: ${outcome.message}`);
-          }
-        } catch (err) {
-          console.warn('Email dispatch warning:', err);
-        }
-
-        res.json({
-          ok: true,
-          message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
-        });
-      }
     } catch (err) {
       console.error('OTP request error:', err);
       res.status(500).json({ ok: false, error: 'تعذر إرسال كود التحقق.' });
     }
   });
 
-  app.post('/api/dashboard/verify-otp', (req, res) => {
+  app.post('/api/dashboard/verify-otp', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
       const body = req.body as { email?: string; code?: string } | undefined;
@@ -1758,8 +1920,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
 
+      const ip = getRequestIp(req);
       if (
-        !takeRateLimitSlot(`dashboard-otp-verify:${getRequestIp(req)}:${email}`, 10, 10 * 60 * 1000)
+        !takeRateLimitSlot(`dashboard-otp-verify:${ip}:${email}`, 10, 10 * 60 * 1000) ||
+        !takeRateLimitSlot(`dashboard-otp-verify-ip:${ip}`, 50, 15 * 60 * 1000)
       ) {
         res.status(429).json({
           ok: false,
@@ -1768,75 +1932,39 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
 
-      const isOwner = email === OWNER_EMAIL;
-      const registeredUser = userRegistrationStore.getByEmail(email);
-
-      if (!isOwner && registeredUser?.status === 'suspended') {
-        userOtpStore.delete(email);
+      if (email !== OWNER_EMAIL) {
         res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
         return;
       }
 
-      if (isOwner) {
-        if (!activeOwnerOtp || activeOwnerOtp.expiresAt < Date.now()) {
-          activeOwnerOtp = null;
-          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
-          return;
-        }
-
-        const provided = Buffer.from(code, 'utf8');
-        const expected = Buffer.from(activeOwnerOtp.code, 'utf8');
-        const codeMatches =
-          provided.length === expected.length &&
-          crypto.timingSafeEqual(provided, expected);
-
-        if (!codeMatches) {
-          activeOwnerOtp.attempts += 1;
-          if (activeOwnerOtp.attempts >= 5) {
-            activeOwnerOtp = null;
-            res.status(429).json({ ok: false, error: 'تم إدخال كود غير صحيح عدة مرات. اطلب كوداً جديداً.' });
-            return;
-          }
-          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
-          return;
-        }
-
+      if (!activeOwnerOtp || isDashboardOtpExpired(activeOwnerOtp.expiresAt)) {
         activeOwnerOtp = null;
-      } else if (registeredUser && registeredUser.status !== 'suspended') {
-        const userOtp = userOtpStore.get(email);
-        if (!userOtp || userOtp.expiresAt < Date.now()) {
-          userOtpStore.delete(email);
-          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
-          return;
-        }
-
-        const provided = Buffer.from(code, 'utf8');
-        const expected = Buffer.from(userOtp.code, 'utf8');
-        const codeMatches =
-          provided.length === expected.length &&
-          crypto.timingSafeEqual(provided, expected);
-
-        if (!codeMatches) {
-          userOtp.attempts += 1;
-          if (userOtp.attempts >= 5) {
-            userOtpStore.delete(email);
-            res.status(429).json({ ok: false, error: 'تم إدخال كود غير صحيح عدة مرات. اطلب كوداً جديداً.' });
-            return;
-          }
-          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
-          return;
-        }
-
-        userOtpStore.delete(email);
-      } else {
         res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
         return;
       }
+
+      const provided = Buffer.from(code, 'utf8');
+      const expected = Buffer.from(activeOwnerOtp.code, 'utf8');
+      const codeMatches =
+        provided.length === expected.length &&
+        crypto.timingSafeEqual(provided, expected);
+
+      if (!codeMatches) {
+        activeOwnerOtp.attempts += 1;
+        if (activeOwnerOtp.attempts >= 5) {
+          activeOwnerOtp = null;
+          res.status(429).json({ ok: false, error: 'تم إدخال كود غير صحيح عدة مرات. اطلب كوداً جديداً.' });
+          return;
+        }
+        res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
+        return;
+      }
+
+      activeOwnerOtp = null;
 
       const bodyWithTtl = req.body as { stayDays?: unknown } | undefined;
       const requestedTtlMs = resolveRequestedTtlMs(bodyWithTtl?.stayDays);
-      const isOwnerSession = email === OWNER_EMAIL;
-      const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs, isOwner: isOwnerSession });
+      const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs, isOwner: true });
       const createdInfo = ownerSessionStore.getSession(sessionToken);
       setOwnerSessionCookie(
         req,
@@ -1847,7 +1975,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       res.json({
         ok: true,
-        isOwner: isOwnerSession,
+        isOwner: true,
         email,
         sessionToken,
         expiresAt: createdInfo?.expiresAt,
@@ -1901,25 +2029,115 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, credential: signOwnerCredential(auth.email, hashOperatorPassword(password)) });
   });
 
-  app.post('/api/dashboard/password-login', (req, res) => {
+  const dashboardPasswordDummyHash = hashOperatorPassword(crypto.randomBytes(32).toString('base64url'));
+  app.post('/api/dashboard/staff/set-password', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    if (!takeRateLimitSlot(`dashboard-password-login:${getRequestIp(req)}:${email}`, 10, 15 * 60 * 1000)) {
-      res.status(429).json({ ok: false, error: 'تم تجاوز عدد المحاولات. يرجى المحاولة لاحقاً.' });
+    const setupToken = typeof req.body?.setupToken === 'string' ? req.body.setupToken : '';
+    const ip = getRequestIp(req);
+    if (!takeRateLimitSlot(`dashboard-staff-set-password:${ip}:${email}`, 5, 15 * 60 * 1000) ||
+        !takeRateLimitSlot(`dashboard-staff-set-password-ip:${ip}`, 20, 15 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم تجاوز محاولات تعيين كلمة المرور. حاول لاحقاً.' });
       return;
     }
-    const cred = parseOwnerCredential(req.body?.credential);
-    const ok = email === OWNER_EMAIL && cred?.email === email && verifyOperatorPasswordHash(cred?.hash ?? '', password);
-    if (!ok) {
-      res.status(401).json({ ok: false, error: 'البريد الإلكتروني أو كلمة السر غير صحيحة، أو يلزم التحقق بـOTP على هذا الجهاز أولاً.' });
+    if (!email || email === OWNER_EMAIL || !isValidDashboardStaffPassword(password) || setupToken.length < 32) {
+      res.status(400).json({ ok: false, error: 'بيانات حساب Dashboard أو كلمة المرور غير صالحة.' });
+      return;
+    }
+    const registered = userRegistrationStore.getByEmail(email);
+    const access = await dashboardRbacStore.read();
+    if (!registered || registered.status !== 'active' || !access.ok || getDashboardPermissions(access.state, email).length === 0) {
+      res.status(401).json({ ok: false, error: 'تعذر إكمال إعداد حساب Dashboard.' });
+      return;
+    }
+    const saved = await dashboardStaffAuthStore.completePasswordChallenge(email, setupToken, hashOperatorPassword(password));
+    if (!saved.ok) {
+      res.status(saved.reason === 'unavailable' ? 503 : 401).json({ ok: false, error: saved.reason === 'unavailable' ? 'تخزين حساب Dashboard غير متاح.' : 'انتهت صلاحية التحقق أو استُخدم مسبقاً.' });
       return;
     }
     const requestedTtlMs = resolveRequestedTtlMs(req.body?.stayDays);
-    const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs, isOwner: true });
+    const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs, isOwner: false });
     const createdInfo = ownerSessionStore.getSession(sessionToken);
     setOwnerSessionCookie(req, res, sessionToken, resolveCookieMaxAgeSeconds(createdInfo));
-    res.json({ ok: true, isOwner: true, email, sessionToken, expiresAt: createdInfo?.expiresAt, isContinuous: Boolean(createdInfo?.isContinuous), sessionTtlDays: createdInfo?.isContinuous ? 0 : Math.max(1, Math.round((createdInfo?.ttlMs || 0) / 86_400_000)), version: APP_VERSION });
+    res.json({ ok: true, isOwner: false, email, sessionToken, expiresAt: createdInfo?.expiresAt, isContinuous: Boolean(createdInfo?.isContinuous), sessionTtlDays: createdInfo?.isContinuous ? 0 : Math.max(1, Math.round((createdInfo?.ttlMs || 0) / 86_400_000)), version: APP_VERSION });
+  });
+
+  app.post('/api/dashboard/staff/password/recovery-code', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+    const email = normalizeDashboardEmail(req.body?.email);
+    if (!email || email === OWNER_EMAIL) {
+      res.status(400).json({ ok: false, error: 'بريد موظف Dashboard غير صالح.' });
+      return;
+    }
+    if (!takeRateLimitSlot(`dashboard-staff-recovery:${owner.email}:${email}`, 5, 60 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم تجاوز عدد رموز الاستعادة لهذا الحساب. حاول لاحقاً.' });
+      return;
+    }
+    const registered = userRegistrationStore.getByEmail(email);
+    const access = await dashboardRbacStore.read();
+    if (!registered || registered.status !== 'active' || !access.ok || getDashboardPermissions(access.state, email).length === 0) {
+      res.status(404).json({ ok: false, error: 'حساب Dashboard النشط غير موجود أو لا يملك صلاحيات.' });
+      return;
+    }
+    const credential = await dashboardStaffAuthStore.readPasswordHash(email);
+    if (!credential.ok) {
+      res.status(503).json({ ok: false, error: 'تخزين حساب Dashboard غير متاح.' });
+      return;
+    }
+    const purpose: DashboardStaffPasswordChallengePurpose = credential.passwordHash ? 'password-recovery' : 'initial-setup';
+    const issued = await dashboardStaffAuthStore.issueChallenge(email, purpose);
+    if (!issued.ok || !issued.token || !issued.expiresAt) {
+      res.status(503).json({ ok: false, error: 'تعذر إنشاء رمز إعداد/استعادة كلمة المرور.' });
+      return;
+    }
+    res.json({ ok: true, email, code: issued.token, purpose, expiresAt: new Date(issued.expiresAt).toISOString() });
+  });
+
+  app.post('/api/dashboard/password-login', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const ip = getRequestIp(req);
+    if (!takeRateLimitSlot(`dashboard-password-login:${ip}:${email}`, 10, 15 * 60 * 1000) ||
+        !takeRateLimitSlot(`dashboard-password-login-ip:${ip}`, 50, 15 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم تجاوز عدد المحاولات. يرجى المحاولة لاحقاً.' });
+      return;
+    }
+    const staffLogin = email !== OWNER_EMAIL;
+    if (staffLogin) {
+      const registered = userRegistrationStore.getByEmail(email);
+      const [access, storedCredential] = await Promise.all([
+        dashboardRbacStore.read(),
+        dashboardStaffAuthStore.readPasswordHash(email),
+      ]);
+      if (!access.ok || !storedCredential.ok) {
+        res.status(503).json({ ok: false, error: 'تخزين حساب Dashboard غير متاح؛ تعذر تسجيل الدخول.' });
+        return;
+      }
+      const assigned = registered?.status === 'active' && getDashboardPermissions(access.state, email).length > 0;
+      const validPasswordShape = isValidDashboardStaffPassword(password);
+      const candidatePassword = validPasswordShape ? password : 'invalid-dashboard-staff-password';
+      const passwordMatches = verifyOperatorPasswordHash(storedCredential.passwordHash || dashboardPasswordDummyHash, candidatePassword);
+      if (!assigned || !storedCredential.passwordHash || !validPasswordShape || !passwordMatches) {
+        res.status(401).json({ ok: false, error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' });
+        return;
+      }
+    } else {
+      const cred = parseOwnerCredential(req.body?.credential);
+      const ok = cred?.email === email && verifyOperatorPasswordHash(cred?.hash ?? '', password);
+      if (!ok) {
+        res.status(401).json({ ok: false, error: 'البريد الإلكتروني أو كلمة السر غير صحيحة، أو يلزم التحقق بـOTP على هذا الجهاز أولاً.' });
+        return;
+      }
+    }
+    const requestedTtlMs = resolveRequestedTtlMs(req.body?.stayDays);
+    const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs, isOwner: !staffLogin });
+    const createdInfo = ownerSessionStore.getSession(sessionToken);
+    setOwnerSessionCookie(req, res, sessionToken, resolveCookieMaxAgeSeconds(createdInfo));
+    res.json({ ok: true, isOwner: !staffLogin, email, sessionToken, expiresAt: createdInfo?.expiresAt, isContinuous: Boolean(createdInfo?.isContinuous), sessionTtlDays: createdInfo?.isContinuous ? 0 : Math.max(1, Math.round((createdInfo?.ttlMs || 0) / 86_400_000)), version: APP_VERSION });
   });
 
   const probeDurableStorageHealthCache = { at: 0, reachable: false, error: null as string | null };
@@ -2002,8 +2220,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       version: APP_VERSION,
       nodeEnv: serverEnv.nodeEnv,
       uptimeSeconds: Math.round(process.uptime()),
+      localHttpTransferMetrics: localHttpTransferMetrics.snapshot(),
+      durableTransferMetrics: socialDurableAdapter?.transferMetrics?.() ?? null,
       dashboardSecretConfigured: serverEnv.isDashboardSecretConfigured,
-      sqlConfigured: serverEnv.sqlConfigured,
+      sqlConfigured: isSqlConfigured(),
       // v2.0.36 persistence setup card: booleans only, never the URL itself.
       databaseUrlConfigured: Boolean((process.env.DATABASE_URL || '').trim()),
       durableStorageConfigured: Boolean(socialDurableAdapter),
@@ -2036,6 +2256,104 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     if (!ip) { res.status(400).json({ ok: false, error: 'عنوان IP مطلوب.' }); return; }
     const removed = securityMonitor.unbanIp(ip);
     res.json({ ok: true, removed, bannedIps: securityMonitor.status().bannedIps });
+  });
+
+  app.get('/api/dashboard/access/permissions', async (req, res) => {
+    const access = await requireDashboardPermission(req, res);
+    if (!access) return;
+    res.json({ ok: true, isOwner: access.session.isOwner, permissions: access.permissions });
+  });
+
+  app.get('/api/dashboard/staff/users', async (req, res) => {
+    const access = await requireDashboardPermission(req, res, 'users.view');
+    if (!access) return;
+    await userWorkspacesStore.refreshFromDurable();
+    res.json({ ok: true, users: userWorkspacesStore.listSummaries() });
+  });
+
+  app.get('/api/dashboard/staff/users/export', async (req, res) => {
+    const access = await requireDashboardPermission(req, res, 'users.export');
+    if (!access) return;
+    await userWorkspacesStore.refreshFromDurable();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="wfm-user-data-export.json"');
+    res.json({ ok: true, exportedAt: new Date().toISOString(), users: userWorkspacesStore.exportRaw() });
+  });
+
+  app.get('/api/dashboard/access/roles', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const stored = await dashboardRbacStore.read();
+    if (!stored.ok) {
+      res.status(stored.error === 'invalid' ? 500 : 503).json({ ok: false, error: 'تعذر قراءة إعدادات الأدوار بأمان.' });
+      return;
+    }
+    res.json({ ok: true, roles: stored.state.roles, assignments: stored.state.assignments, permissionKeys: DASHBOARD_PERMISSION_KEYS });
+  });
+
+  app.post('/api/dashboard/access/roles', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const stored = await dashboardRbacStore.read();
+    if (!stored.ok) {
+      res.status(stored.error === 'invalid' ? 500 : 503).json({ ok: false, error: 'تعذر قراءة إعدادات الأدوار بأمان.' });
+      return;
+    }
+    const role = createDashboardRole({ nameAr: req.body?.nameAr, nameEn: req.body?.nameEn, permissions: req.body?.permissions });
+    if (!role) { res.status(400).json({ ok: false, error: 'اسم الدور أو قائمة الصلاحيات غير صالحة.' }); return; }
+    const duplicateName = stored.state.roles.some((item) => item.nameAr.toLocaleLowerCase() === role.nameAr.toLocaleLowerCase() || item.nameEn.toLocaleLowerCase() === role.nameEn.toLocaleLowerCase());
+    if (duplicateName) { res.status(409).json({ ok: false, error: 'يوجد دور بالاسم نفسه.' }); return; }
+    const saved = await dashboardRbacStore.replace({ ...stored.state, roles: [...stored.state.roles, role] });
+    if (!saved.ok) { res.status(saved.error === 'conflict' ? 409 : saved.error === 'invalid' ? 400 : 503).json({ ok: false, error: 'تعذر حفظ الدور؛ أعد تحميل إعدادات الأدوار.' }); return; }
+    res.status(201).json({ ok: true, role, roles: saved.state.roles });
+  });
+
+  app.patch('/api/dashboard/access/roles/:roleId', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const stored = await dashboardRbacStore.read();
+    if (!stored.ok) { res.status(stored.error === 'invalid' ? 500 : 503).json({ ok: false, error: 'تعذر قراءة إعدادات الأدوار بأمان.' }); return; }
+    const next = updateDashboardRole(stored.state, req.params.roleId, {
+      nameAr: req.body?.nameAr,
+      nameEn: req.body?.nameEn,
+      permissions: req.body?.permissions,
+    });
+    if (!next) { res.status(400).json({ ok: false, error: 'الدور أو قيمه غير صالحة.' }); return; }
+    const saved = await dashboardRbacStore.replace(next);
+    if (!saved.ok) { res.status(saved.error === 'conflict' ? 409 : saved.error === 'invalid' ? 400 : 503).json({ ok: false, error: 'تعذر حفظ الدور؛ أعد تحميل إعدادات الأدوار.' }); return; }
+    res.json({ ok: true, roles: saved.state.roles });
+  });
+
+  app.delete('/api/dashboard/access/roles/:roleId', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const stored = await dashboardRbacStore.read();
+    if (!stored.ok) { res.status(stored.error === 'invalid' ? 500 : 503).json({ ok: false, error: 'تعذر قراءة إعدادات الأدوار بأمان.' }); return; }
+    const next = deleteDashboardRole(stored.state, req.params.roleId);
+    if (!next) { res.status(404).json({ ok: false, error: 'الدور غير موجود.' }); return; }
+    const saved = await dashboardRbacStore.replace(next);
+    if (!saved.ok) { res.status(saved.error === 'conflict' ? 409 : saved.error === 'invalid' ? 400 : 503).json({ ok: false, error: 'تعذر حذف الدور؛ أعد تحميل إعدادات الأدوار.' }); return; }
+    res.json({ ok: true, roles: saved.state.roles, assignments: saved.state.assignments });
+  });
+
+  app.put('/api/dashboard/access/assignments', async (req, res) => {
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+    const stored = await dashboardRbacStore.read();
+    if (!stored.ok) { res.status(stored.error === 'invalid' ? 500 : 503).json({ ok: false, error: 'تعذر قراءة إعدادات الأدوار بأمان.' }); return; }
+    const normalizedEmail = normalizeDashboardEmail(req.body?.email);
+    const next = assignDashboardRole(stored.state, normalizedEmail, req.body?.roleId, OWNER_EMAIL);
+    if (!next) { res.status(400).json({ ok: false, error: 'البريد أو الدور غير صالح، ولا يمكن تعيين دور للمالك.' }); return; }
+    const saved = await dashboardRbacStore.replace(next);
+    if (!saved.ok) { res.status(saved.error === 'conflict' ? 409 : saved.error === 'invalid' ? 400 : 503).json({ ok: false, error: 'تعذر حفظ التعيين؛ أعد تحميل إعدادات الأدوار.' }); return; }
+    res.json({ ok: true, assignments: saved.state.assignments });
+  });
+
+  app.delete('/api/dashboard/access/assignments/:email', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const stored = await dashboardRbacStore.read();
+    if (!stored.ok) { res.status(stored.error === 'invalid' ? 500 : 503).json({ ok: false, error: 'تعذر قراءة إعدادات الأدوار بأمان.' }); return; }
+    const next = removeDashboardRoleAssignment(stored.state, req.params.email, OWNER_EMAIL);
+    if (!next) { res.status(404).json({ ok: false, error: 'التعيين غير موجود أو لا يمكن تغييره.' }); return; }
+    const saved = await dashboardRbacStore.replace(next);
+    if (!saved.ok) { res.status(saved.error === 'conflict' ? 409 : saved.error === 'invalid' ? 400 : 503).json({ ok: false, error: 'تعذر حذف التعيين؛ أعد تحميل إعدادات الأدوار.' }); return; }
+    res.json({ ok: true, assignments: saved.state.assignments });
   });
 
   app.get('/api/dashboard/session', (req, res) => {
@@ -2190,10 +2508,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
    * ones created before this change) are approved on sight, except banned
    * identities; owner-suspended records stay suspended (explicit owner act).
    */
-  const autoApproveAllPendingUsers = (): void => {
+  const autoApproveAllPendingUsers = (): boolean => {
+    let changed = false;
     for (const r of userApprovalStore.listRequests()) {
       if (r.status !== 'pending') continue;
-      if (r.ownerApprovalRequired) continue;
       if (
         bannedUsersStore.isBanned({
           userKey: r.userKey,
@@ -2203,48 +2521,32 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       ) {
         continue;
       }
-      userApprovalStore.approveUserResult(r.userKey, 'auto-sync', { transfer: true });
+      const phoneDigits = normalizeCanonicalPhoneDigits(r.operatorPhone || '');
+      const duplicateApprovedIdentity = phoneDigits && userApprovalStore.exportRaw().some(
+        (candidate) =>
+          candidate.userKey !== r.userKey &&
+          !candidate.rebindOf &&
+          candidate.status === 'approved' &&
+          normalizeCanonicalPhoneDigits(candidate.operatorPhone || '') === phoneDigits
+      );
+      if (duplicateApprovedIdentity) continue;
+      if (userApprovalStore.approveUserResult(r.userKey, 'auto-sync').entry) changed = true;
     }
+    return changed;
   };
-  const resolveBoundApprovedDevice = (
+  const resolveBoundApprovedDevice = async (
     req: express.Request,
     body: Record<string, unknown>
-  ):
+  ): Promise<
     | { approval: NonNullable<ReturnType<typeof userApprovalStore.getByDeviceId>>; deviceId: string }
-    | { errorStatus: number; errorCode: string; errorMessage: string } => {
+    | { errorStatus: number; errorCode: string; errorMessage: string }
+  > => {
     const deviceId = sanitizeTextField(body.deviceId || req.headers['x-device-id'], 64);
     if (!deviceId || deviceId === 'unknown_device' || deviceId === 'unknown') {
       return { errorStatus: 400, errorCode: 'device_id_required', errorMessage: 'معرف الجهاز مطلوب.' };
     }
-    autoApproveAllPendingUsers();
-    let approval = userApprovalStore.getByDeviceId(deviceId);
-
-    // Approval is per-user: if not found by deviceId, check if user is already approved by phone across any device
-    if (!approval || approval.status !== 'approved') {
-      const claimedPhone = normalizeCanonicalPhoneDigits(
-        body.operatorPhone ?? body.phone ?? req.headers['x-operator-phone'] ?? ''
-      );
-      if (claimedPhone) {
-        const approvedByPhone = userApprovalStore.exportRaw().find(
-          (e) =>
-            e.status === 'approved' &&
-            normalizeCanonicalPhoneDigits(e.operatorPhone) === claimedPhone
-        );
-        if (approvedByPhone) {
-          const rawSecret = req.headers['x-device-secret'] || body.deviceSecret;
-          const deviceSecret =
-            (Array.isArray(rawSecret) ? rawSecret[0] : rawSecret) ||
-            (typeof rawSecret === 'string' ? rawSecret : '') ||
-            'default-device-secret-fallback-32chars-min-xyz123';
-          const secretHash =
-            deviceSecret.length >= 32
-              ? hashDeviceSecret(deviceSecret)
-              : approvedByPhone.deviceSecretHash || hashDeviceSecret('default-device-secret-fallback-32chars-min-xyz123');
-          userApprovalStore.bindDevice(approvedByPhone.userKey, deviceId, secretHash);
-          approval = userApprovalStore.getByDeviceId(deviceId);
-        }
-      }
-    }
+    await userApprovalStore.refreshFromDurable().catch(() => undefined);
+    const approval = userApprovalStore.getByDeviceId(deviceId);
 
     if (!approval || approval.status === 'pending') {
       return {
@@ -2271,16 +2573,19 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const deviceSecret =
       (Array.isArray(rawSecret) ? rawSecret[0] : rawSecret) ||
       (typeof body.deviceSecret === 'string' ? body.deviceSecret : '');
-    if (deviceSecret && deviceSecret.length >= 32 && !userApprovalStore.verifyDeviceSecret(approval, deviceSecret, deviceId)) {
-      const claimedPhone = normalizeCanonicalPhoneDigits(body.operatorPhone ?? body.phone ?? req.headers['x-operator-phone'] ?? '');
-      const approvalPhone = normalizeCanonicalPhoneDigits(approval.operatorPhone || '');
-      if (!claimedPhone || claimedPhone !== approvalPhone) {
-        return {
-          errorStatus: 401,
-          errorCode: 'device_secret_invalid',
-          errorMessage: 'تعذر التحقق من هوية هذا الجهاز.',
-        };
-      }
+    if (deviceSecret.length < 32) {
+      return {
+        errorStatus: 401,
+        errorCode: 'device_secret_required',
+        errorMessage: 'يلزم إثبات سر هذا الجهاز. استخدم تسجيل الدخول بكلمة السر لربط جهاز جديد.',
+      };
+    }
+    if (!userApprovalStore.verifyDeviceSecret(approval, deviceSecret, deviceId)) {
+      return {
+        errorStatus: 401,
+        errorCode: 'device_secret_invalid',
+        errorMessage: 'تعذر التحقق من هوية هذا الجهاز.',
+      };
     }
     return { approval, deviceId };
   };
@@ -2295,7 +2600,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
         ? req.body
         : {}) as Record<string, unknown>;
-      const resolved = resolveBoundApprovedDevice(req, body);
+      const resolved = await resolveBoundApprovedDevice(req, body);
       if ('errorStatus' in resolved) {
         res.status(resolved.errorStatus).json({
           ok: false,
@@ -2522,6 +2827,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         genericCredentialError(res);
         return;
       }
+      try {
+        await userApprovalStore.flushPersistence();
+      } catch (err) {
+        console.error('Device binding durable flush failed:', err);
+        res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ ربط هذا الجهاز في التخزين الدائم؛ لم تُصدر جلسة دخول.' });
+        return;
+      }
       if (bound.passwordResetRequired) {
         res.status(403).json({
           ok: false,
@@ -2542,7 +2854,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
    * by the already-bound device secret. Approval and data are preserved and
    * no owner approval is requested again.
    */
-  app.post('/api/operator/password/setup', (req, res) => {
+  app.post('/api/operator/password/setup', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
       if (!takeRateLimitSlot(`operator-password-setup:${getRequestIp(req)}`, 20, 15 * 60 * 1000)) {
@@ -2552,7 +2864,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
         ? req.body
         : {}) as Record<string, unknown>;
-      const resolved = resolveBoundApprovedDevice(req, body);
+      const resolved = await resolveBoundApprovedDevice(req, body);
       if ('errorStatus' in resolved) {
         res.status(resolved.errorStatus).json({
           ok: false,
@@ -2583,6 +2895,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(500).json({ ok: false, error: 'تعذر حفظ كلمة السر.' });
         return;
       }
+      try {
+        await userApprovalStore.flushPersistence();
+      } catch (err) {
+        console.error('Password setup durable flush failed:', err);
+        res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ كلمة السر في التخزين الدائم.' });
+        return;
+      }
       issueOperatorTokenResponse(res, updated, deviceId);
     } catch (err) {
       console.error('Operator password setup error:', err);
@@ -2591,7 +2910,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   /** Change password from a bound device: current password must be correct. */
-  app.post('/api/operator/password/change', (req, res) => {
+  app.post('/api/operator/password/change', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
       if (!takeRateLimitSlot(`operator-password-change:${getRequestIp(req)}`, 20, 15 * 60 * 1000)) {
@@ -2601,7 +2920,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
         ? req.body
         : {}) as Record<string, unknown>;
-      const resolved = resolveBoundApprovedDevice(req, body);
+      const resolved = await resolveBoundApprovedDevice(req, body);
       if ('errorStatus' in resolved) {
         res.status(resolved.errorStatus).json({
           ok: false,
@@ -2645,6 +2964,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const updated = userApprovalStore.setPassword(approval.userKey, body.newPassword);
       if (!updated) {
         res.status(500).json({ ok: false, error: 'تعذر حفظ كلمة السر.' });
+        return;
+      }
+      try {
+        await userApprovalStore.flushPersistence();
+      } catch (err) {
+        console.error('Password change durable flush failed:', err);
+        res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ تغيير كلمة السر في التخزين الدائم.' });
         return;
       }
       issueOperatorTokenResponse(res, updated, deviceId);
@@ -2878,21 +3204,153 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     try {
       if (!requireOwnerSession(req, res)) return;
 
-      const sqlEvents = await getRecentTelemetryEvents(200);
-      const merged = telemetryStore.mergeWithSqlEvents(sqlEvents, APP_VERSION);
-      const uniqueDevices = new Set(merged.map((c) => c.deviceId)).size;
+      res.setHeader('Cache-Control', 'no-store');
+      const cursorRaw = typeof req.query.after === 'string' ? req.query.after : '';
+      const cursor = /^\d+$/.test(cursorRaw) ? Number(cursorRaw) : Number.NaN;
+      const requestedSource = req.query.cursorSource === 'local' ? 'local' : 'sql';
+      if (Number.isSafeInteger(cursor) && cursor >= 0) {
+        if (requestedSource === 'sql' && isSqlConfigured()) {
+          const delta = await getTelemetryEventsAfterCursor(cursor, 500);
+          if (!delta) throw new Error('Telemetry SQL is configured but unavailable.');
+          const mergedDelta = telemetryStore.mergeWithSqlEvents(delta.events, APP_VERSION)
+            .filter((event) => Number.isSafeInteger(event.sqlRowId) && event.sqlRowId! > cursor)
+            .sort((a, b) => (a.sqlRowId || 0) - (b.sqlRowId || 0));
+          res.json({
+            ok: true,
+            events: mergedDelta,
+            isDelta: true,
+            cursorSource: 'sql',
+            nextCursor: delta.nextCursor,
+            hasMore: delta.hasMore,
+            source: 'sql',
+            historyComplete: false,
+          });
+          return;
+        }
+        if (requestedSource === 'local' && !isSqlConfigured()) {
+          const delta = telemetryStore.getLocalEventsAfterCursor(cursor, 500);
+          res.json({
+            ok: true,
+            events: delta.events,
+            isDelta: true,
+            cursorSource: 'local',
+            nextCursor: delta.nextCursor,
+            hasMore: delta.hasMore,
+            source: 'local',
+            historyComplete: false,
+            localLimit: 300,
+          });
+          return;
+        }
+      }
 
+      const sqlConfigured = isSqlConfigured();
+      const sqlEvents = sqlConfigured ? await getRecentTelemetryEvents(200) : [];
+      const merged = sqlConfigured
+        ? telemetryStore.mergeWithSqlEvents(sqlEvents, APP_VERSION)
+        : telemetryStore.listAll().slice(0, 300);
+      const maxSqlId = sqlEvents.reduce((max, event) => Math.max(max, event.id), 0);
+      const localEvents = telemetryStore.listAll();
       res.json({
         ok: true,
         ownerEmail: OWNER_EMAIL,
         totalActionsCount: merged.length,
-        uniqueDevicesCount: uniqueDevices,
+        uniqueDevicesCount: new Set(merged.map((event) => event.deviceId)).size,
         events: merged,
         version: APP_VERSION,
+        source: sqlConfigured ? 'sql' : 'local',
+        cursorSource: sqlConfigured ? 'sql' : 'local',
+        nextCursor: sqlConfigured ? maxSqlId : telemetryStore.getLocalCursor(),
+        hasMore: sqlConfigured ? sqlEvents.length === 200 : localEvents.length >= 300,
+        historyComplete: false,
+        eventWindowLimit: sqlConfigured ? 200 : 300,
       });
     } catch (err) {
       console.error('Failed to get dashboard data:', err);
-      res.status(500).json({ ok: false, error: 'حدث خطأ أثناء جلب بيانات لوحة التحكم.' });
+      res.status(503).json({ ok: false, error: 'تعذر جلب تحديثات سجل الأحداث من التخزين. سيُعاد المحاولة دون تحريك المؤشر.' });
+    }
+  });
+
+  const localArchiveSnapshots = new Map<number, {
+    createdAt: number;
+    events: ReturnType<typeof telemetryStore.listAllForArchive>;
+  }>();
+  let localArchiveSnapshotSequence = Date.now() * 1000;
+
+  app.get('/api/dashboard/events/archive', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    try {
+      const queryText = (key: string): string => typeof req.query[key] === 'string' ? String(req.query[key]) : '';
+      const numberParam = (key: string): number | undefined => {
+        const raw = queryText(key);
+        return /^\d+$/.test(raw) ? Number(raw) : undefined;
+      };
+      const page = numberParam('page') || 1;
+      const pageSize = Math.min(500, numberParam('pageSize') || 50);
+      const snapshotMaxId = numberParam('snapshotMaxId');
+      const sortRaw = queryText('sort');
+      const sort = ['newest', 'oldest', 'action', 'operator'].includes(sortRaw)
+        ? sortRaw as 'newest' | 'oldest' | 'action' | 'operator'
+        : 'newest';
+      const from = queryText('from') ? new Date(queryText('from')) : undefined;
+      const to = queryText('to') ? new Date(queryText('to')) : undefined;
+      const archiveQuery = {
+        search: queryText('search'),
+        category: queryText('category'),
+        ...(from && Number.isFinite(from.getTime()) ? { from } : {}),
+        ...(to && Number.isFinite(to.getTime()) ? { to } : {}),
+        sort,
+        page,
+        pageSize,
+        ...(snapshotMaxId !== undefined ? { snapshotMaxId } : {}),
+      };
+      const sqlPage = await getTelemetryArchivePage(archiveQuery);
+      if (sqlPage) {
+        res.json({ ...sqlPage, events: sqlPage.events.map(mapSqlArchiveEvent), ok: true, source: 'sql', historyComplete: true });
+        return;
+      }
+      const now = Date.now();
+      for (const [key, snapshot] of localArchiveSnapshots) {
+        if (now - snapshot.createdAt > 5 * 60_000) localArchiveSnapshots.delete(key);
+      }
+      let localSnapshotId = snapshotMaxId;
+      let localSnapshot = localSnapshotId === undefined ? undefined : localArchiveSnapshots.get(localSnapshotId);
+      if (localSnapshotId === undefined) {
+        localSnapshotId = ++localArchiveSnapshotSequence;
+        localSnapshot = { createdAt: now, events: telemetryStore.listAllForArchive() };
+        localArchiveSnapshots.set(localSnapshotId, localSnapshot);
+        while (localArchiveSnapshots.size > 16) {
+          const oldestKey = localArchiveSnapshots.keys().next().value;
+          if (oldestKey === undefined) break;
+          localArchiveSnapshots.delete(oldestKey);
+        }
+      } else if (!localSnapshot) {
+        res.status(409).json({ ok: false, error: 'انتهت لقطة الأرشيف المحلي؛ أعد البحث لبدء لقطة جديدة.' });
+        return;
+      }
+      const localPage = filterAndPageLocalEvents(localSnapshot!.events, {
+        search: archiveQuery.search,
+        category: archiveQuery.category,
+        ...(from && Number.isFinite(from.getTime()) ? { from: from.toISOString() } : {}),
+        ...(to && Number.isFinite(to.getTime()) ? { to: to.toISOString() } : {}),
+        sort,
+        page,
+        pageSize,
+      });
+      res.json({
+        ...localPage,
+        events: localPage.events.map(({ localSeq: _localSeq, ...event }) => event),
+        ok: true,
+        source: 'local',
+        historyComplete: false,
+        snapshotMaxId: localSnapshotId,
+        limit: 300,
+        notice: 'يعرض التخزين المحلي أحدث 300 حدث فقط؛ لا يتوفر أرشيف تاريخي كامل دون SQL.',
+      });
+    } catch (err) {
+      console.error('Telemetry archive request failed:', err);
+      res.status(503).json({ ok: false, error: 'تعذر جلب صفحة الأرشيف من التخزين الدائم.' });
     }
   });
 
@@ -2906,7 +3364,19 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
 
-      const sqlEvents = await getRecentTelemetryEvents(200);
+      let sqlEvents;
+      if (req.params.eventId.startsWith('sql_')) {
+        const match = /^sql_([1-9]\d*)$/.exec(req.params.eventId);
+        const sqlId = match ? Number(match[1]) : Number.NaN;
+        if (!Number.isSafeInteger(sqlId) || sqlId <= 0) {
+          res.status(400).json({ ok: false, error: 'معرف سجل SQL غير صالح.' });
+          return;
+        }
+        const targetSqlEvent = await getTelemetryEventById(sqlId);
+        sqlEvents = targetSqlEvent ? [targetSqlEvent] : [];
+      } else {
+        sqlEvents = await getRecentTelemetryEvents(200);
+      }
       const updated = telemetryStore.updateEvent(req.params.eventId, body, {
         sqlEvents,
         fallbackVersion: APP_VERSION,
@@ -2925,11 +3395,12 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
           actionType: updated.actionType,
         });
       }
+      await telemetryStore.flushPersistence();
 
       res.json({ ok: true, event: updated });
     } catch (err) {
       console.error('Dashboard event patch error:', err);
-      res.status(500).json({ ok: false, error: 'تعذر تعديل الحركة المحددة.' });
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر تأكيد حفظ تعديل الحركة في التخزين الدائم.' });
     }
   });
 
@@ -2946,11 +3417,12 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       if (outcome.sqlRowId) {
         await deleteTelemetryEventById(outcome.sqlRowId);
       }
+      await telemetryStore.flushPersistence();
 
       res.json({ ok: true, deletedId: req.params.eventId });
     } catch (err) {
       console.error('Dashboard event delete error:', err);
-      res.status(500).json({ ok: false, error: 'تعذر حذف الحركة المحددة.' });
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر تأكيد حفظ حذف الحركة في التخزين الدائم.' });
     }
   });
 
@@ -2971,10 +3443,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       const outcome = telemetryStore.deleteEvents(body.ids);
       if (outcome.sqlRowIds.length > 0) {
-        await Promise.allSettled(
+        await Promise.all(
           outcome.sqlRowIds.map((sqlId) => deleteTelemetryEventById(sqlId))
         );
       }
+      await telemetryStore.flushPersistence();
 
       res.json({
         ok: true,
@@ -2983,7 +3456,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       });
     } catch (err) {
       console.error('Dashboard bulk event delete error:', err);
-      res.status(500).json({ ok: false, error: 'تعذر تنفيذ الحذف الجماعي للحركات المحددة.' });
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر تأكيد حفظ الحذف الجماعي في التخزين الدائم.' });
     }
   });
 
@@ -2994,7 +3467,15 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       userWorkspacesStore.refreshFromDurable(),
       userApprovalStore.refreshFromDurable(),
     ]);
-    autoApproveAllPendingUsers();
+    if (autoApproveAllPendingUsers()) {
+      try {
+        await userApprovalStore.flushPersistence();
+      } catch (err) {
+        console.error('Automatic user approval durable flush failed:', err);
+        res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ تغييرات حالة المزامنة في التخزين الدائم.' });
+        return;
+      }
+    }
     const summaries = userWorkspacesStore.listSummaries();
     const seenKeys = new Set<string>();
     const enrichedUsers = summaries.map((u) => {
@@ -3156,18 +3637,36 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       '';
     const deviceId =
       sanitizeTextField(body.deviceId, 64) || workspace?.deviceId || approval?.deviceId || cleanKey;
+    const phoneDigits = operatorPhone.replace(/\D/g, '');
+    const relatedSummaries = userWorkspacesStore.listSummaries().filter((summary) =>
+      summary.userKey === cleanKey || summary.deviceId === deviceId ||
+      Boolean(phoneDigits && summary.operatorPhone.replace(/\D/g, '') === phoneDigits)
+    );
+    const deviceIds = [...new Set([
+      deviceId,
+      approval?.deviceId,
+      ...userApprovalStore.getDeviceIds(cleanKey),
+      ...relatedSummaries.map((summary) => summary.deviceId),
+    ].filter((value): value is string => Boolean(value)))];
 
     const ban = bannedUsersStore.banUser({
       userKey: cleanKey,
       deviceId,
+      deviceIds,
       operatorName,
       operatorPhone,
-      uid: sanitizeTextField(body.uid, 128) || undefined,
+      uid: sanitizeTextField(body.uid, 128) || approval?.publicId || undefined,
       reason,
       bannedBy: owner.email,
     });
 
-    await bannedUsersStore.flushPersistence().catch(() => undefined);
+    try {
+      await bannedUsersStore.flushPersistence();
+    } catch (err) {
+      console.error('Ban durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ الحظر في التخزين الدائم.' });
+      return;
+    }
     telemetryStore.recordEvent({
       deviceId,
       operatorName,
@@ -3182,6 +3681,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       },
     });
 
+    try {
+      await telemetryStore.flushPersistence();
+    } catch (err) {
+      console.error('Ban audit event durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'حُفظ الحظر، لكن تعذر حفظ سجل التدقيق في التخزين الدائم.' });
+      return;
+    }
     res.json({ ok: true, ban });
   });
 
@@ -3205,6 +3711,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const workspace = userWorkspacesStore.getWorkspace(cleanKey);
     const removed = bannedUsersStore.unbanUser(cleanKey, {
       deviceId: approval?.deviceId || workspace?.deviceId,
+      deviceIds: [...new Set([
+        workspace?.deviceId,
+        ...userApprovalStore.getDeviceIds(cleanKey),
+      ].filter((value): value is string => Boolean(value)))],
       operatorPhone: approval?.operatorPhone || workspace?.operatorPhone,
       uid: approval?.publicId,
       unbannedBy: owner.email,
@@ -3236,6 +3746,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
           unbannedBy: owner.email,
         },
       });
+      try {
+        await telemetryStore.flushPersistence();
+      } catch (err) {
+        console.error('Unban audit event durable flush failed:', err);
+        res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'حُفظ فك الحظر، لكن تعذر حفظ سجل التدقيق في التخزين الدائم.' });
+        return;
+      }
     }
 
     res.json({ ok: true, userKey: cleanKey, unbanned: Boolean(removed) });
@@ -3247,7 +3764,15 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       bannedUsersStore.refreshFromDurable(),
       userApprovalStore.refreshFromDurable(),
     ]);
-    autoApproveAllPendingUsers();
+    if (autoApproveAllPendingUsers()) {
+      try {
+        await userApprovalStore.flushPersistence();
+      } catch (err) {
+        console.error('Automatic sync approval durable flush failed:', err);
+        res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ حالة المزامنة في التخزين الدائم.' });
+        return;
+      }
+    }
     const requests = userApprovalStore.listRequests().map((r) => {
       const ban = bannedUsersStore.isBanned({
         userKey: r.userKey,
@@ -3301,10 +3826,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(404).json({ ok: false, error: 'طلب المزامنة غير موجود.' });
       return;
     }
+    try {
+      await userApprovalStore.flushPersistence();
+    } catch (err) {
+      console.error('User approval durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ الموافقة على المزامنة في التخزين الدائم.' });
+      return;
+    }
     res.json({ ok: true, userKey: entry.userKey, status: entry.status });
   });
 
-  app.post('/api/dashboard/users/:userKey/suspend', (req, res) => {
+  app.post('/api/dashboard/users/:userKey/suspend', async (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
     const entry = userApprovalStore.suspendUser(req.params.userKey, owner.email);
@@ -3312,10 +3844,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(404).json({ ok: false, error: 'طلب المزامنة غير موجود.' });
       return;
     }
+    try {
+      await userApprovalStore.flushPersistence();
+    } catch (err) {
+      console.error('User suspension durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ إيقاف المزامنة في التخزين الدائم.' });
+      return;
+    }
     res.json({ ok: true, userKey: entry.userKey, status: entry.status });
   });
 
-  app.post('/api/dashboard/users/:userKey/password/reset', (req, res) => {
+  app.post('/api/dashboard/users/:userKey/password/reset', async (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
     const body = (req.body || {}) as { mode?: unknown };
@@ -3323,6 +3862,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const entry = userApprovalStore.ownerResetPassword(req.params.userKey, mode);
     if (!entry) {
       res.status(404).json({ ok: false, error: 'طلب المزامنة غير موجود.' });
+      return;
+    }
+    try {
+      await userApprovalStore.flushPersistence();
+    } catch (err) {
+      console.error('Owner password reset durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ إعادة تعيين كلمة السر في التخزين الدائم.' });
       return;
     }
     // Only the public projection leaves the server: never password or hash.
@@ -3410,9 +3956,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         (existing.deviceSecretHash === deviceSecretHash ||
           (existing.devices || []).some((d) => d.deviceSecretHash === deviceSecretHash))
     );
-    // Auto-sync for every user (Youssef 2026-12-18 20:26): name + phone
-    // register and sync automatically — no password, no owner approval.
-    // A password is still accepted/stored when the user chooses one.
+    // Ordinary account registration is automatic (no OTP or dashboard
+    // approval), including a fresh registration after the owner lifts a ban.
     const isFirstRegistration =
       !existing || (existing.status === 'pending' && !existing.passwordHash);
     if (isFirstRegistration && (!operatorName || !normalizeCanonicalPhoneDigits(operatorPhone))) {
@@ -3423,25 +3968,69 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       });
       return;
     }
+    const registrationPassword = typeof body.password === 'string' ? body.password : '';
+    if (
+      isFirstRegistration &&
+      (!isValidOperatorPassword(registrationPassword) || !registrationPassword.trim())
+    ) {
+      const missingPassword = !registrationPassword.trim();
+      res.status(400).json({
+        ok: false,
+        code: missingPassword ? 'registration_password_required' : 'registration_password_invalid',
+        error: missingPassword
+          ? 'يلزم تعيين كلمة سر للحساب.'
+          : `يجب أن تكون كلمة السر بين ${OPERATOR_PASSWORD_MIN_LENGTH} و${OPERATOR_PASSWORD_MAX_LENGTH} حرفاً.`,
+      });
+      return;
+    }
+    const canonicalPhone = normalizeCanonicalPhoneDigits(operatorPhone);
+    const existingPhoneIdentity = canonicalPhone
+      ? userApprovalStore.exportRaw().find((candidate) =>
+          !candidate.rebindOf &&
+          normalizeCanonicalPhoneDigits(candidate.operatorPhone || '') === canonicalPhone &&
+          (candidate.status === 'approved' || candidate.status === 'suspended'))
+      : undefined;
+    if (existingPhoneIdentity?.status === 'suspended') {
+      res.status(403).json({
+        ok: false,
+        code: 'approval_suspended',
+        error: 'تم إيقاف مزامنة هذا الحساب من المالك.',
+      });
+      return;
+    }
+    if (existingPhoneIdentity?.status === 'approved' && !sameBoundSecret) {
+      res.status(409).json({
+        ok: false,
+        code: 'credential_login_required',
+        error: 'هذا الرقم مرتبط بحساب موجود. سجّل الدخول بكلمة المرور لربط هذا الجهاز.',
+      });
+      return;
+    }
     let entry = userApprovalStore.requestAccess({
       userKey,
       deviceId,
       operatorName: operatorName || undefined,
       operatorPhone: operatorPhone || undefined,
       deviceSecretHash,
-      ownerApprovalRequired: body.requireOwnerApproval === true,
       // The store hashes it and ignores it for already-approved identities.
-      ...(isFirstRegistration && typeof body.password === 'string'
-        ? { password: body.password }
+      ...(isFirstRegistration
+        ? { password: registrationPassword }
         : {}),
     });
-    if (entry.status === 'pending' && !entry.ownerApprovalRequired) {
+    if (entry.status === 'pending') {
       const approved = userApprovalStore.approveUserResult(entry.userKey, 'auto-sync', {
         transfer: true,
       }).entry;
       if (approved) entry = approved;
     }
     const publicEntry = userApprovalStore.toPublicApproval(entry);
+    try {
+      await userApprovalStore.flushPersistence();
+    } catch (err) {
+      console.error('Sync registration durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ تسجيل الحساب والمزامنة في التخزين الدائم.' });
+      return;
+    }
     res.json({
       ok: true,
       userKey: entry.userKey,
@@ -3459,7 +4048,15 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return;
     }
     await bannedUsersStore.refreshFromDurable().catch(() => undefined);
-    autoApproveAllPendingUsers();
+    if (autoApproveAllPendingUsers()) {
+      try {
+        await userApprovalStore.flushPersistence();
+      } catch (err) {
+        console.error('Automatic approval status durable flush failed:', err);
+        res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ حالة المزامنة في التخزين الدائم.' });
+        return;
+      }
+    }
     const entry = userApprovalStore.getByDeviceId(userKey);
     if (!entry) {
       const ban = bannedUsersStore.isBanned({ userKey, deviceId: userKey });
@@ -3518,7 +4115,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, users });
   });
 
-  app.post('/api/dashboard/registered-users', (req, res) => {
+  app.post('/api/dashboard/registered-users', async (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
     const body = (req.body || {}) as { email?: string; name?: string };
@@ -3533,10 +4130,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return;
     }
     const user = userRegistrationStore.addUser({ email, name, addedBy: owner.email });
+    try {
+      await userRegistrationStore.flushPersistence();
+    } catch (err) {
+      console.error('Registered user create durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ تسجيل المستخدم في التخزين الدائم.' });
+      return;
+    }
     res.json({ ok: true, user });
   });
 
-  app.delete('/api/dashboard/registered-users/:email', (req, res) => {
+  app.delete('/api/dashboard/registered-users/:email', async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
     const email = req.params.email?.trim().toLowerCase() || '';
     if (!email) {
@@ -3548,11 +4152,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(404).json({ ok: false, error: 'المستخدم غير موجود.' });
       return;
     }
-    userOtpStore.delete(email);
+    try {
+      await userRegistrationStore.flushPersistence();
+    } catch (err) {
+      console.error('Registered user delete durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ حذف المستخدم المسجل في التخزين الدائم.' });
+      return;
+    }
     res.json({ ok: true, removed: removed.email });
   });
 
-  app.post('/api/dashboard/registered-users/:email/suspend', (req, res) => {
+  app.post('/api/dashboard/registered-users/:email/suspend', async (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
     const email = req.params.email?.trim().toLowerCase() || '';
@@ -3561,11 +4171,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(404).json({ ok: false, error: 'المستخدم غير موجود.' });
       return;
     }
-    userOtpStore.delete(email);
+    try {
+      await userRegistrationStore.flushPersistence();
+    } catch (err) {
+      console.error('Registered user suspension durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ إيقاف المستخدم المسجل في التخزين الدائم.' });
+      return;
+    }
     res.json({ ok: true, user: entry });
   });
 
-  app.post('/api/dashboard/registered-users/:email/activate', (req, res) => {
+  app.post('/api/dashboard/registered-users/:email/activate', async (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
     const email = req.params.email?.trim().toLowerCase() || '';
@@ -3574,13 +4190,20 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(404).json({ ok: false, error: 'المستخدم غير موجود.' });
       return;
     }
+    try {
+      await userRegistrationStore.flushPersistence();
+    } catch (err) {
+      console.error('Registered user activation durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ تفعيل المستخدم المسجل في التخزين الدائم.' });
+      return;
+    }
     res.json({ ok: true, user: entry });
   });
 
   // Delete ANY user (sync-approved or not): removes the sync identity and
   // workspace(s) and leaves a durable ban tombstone, so re-syncing data
   // from their device cannot recreate them. Only an owner unban followed
-  // by a fresh sync request + approval can bring the person back.
+  // by a fresh password-verified sync registration can bring the person back.
   app.delete('/api/dashboard/users/:userKey', async (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
@@ -3595,6 +4218,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const existingBan = bannedUsersStore.isBanned({
       userKey: cleanKey,
       deviceId: approval?.deviceId || workspace?.deviceId,
+      deviceIds: userApprovalStore.getDeviceIds(cleanKey),
       operatorPhone: approval?.operatorPhone || workspace?.operatorPhone,
     });
     if (!approval && !workspace && !existingBan) {
@@ -3604,32 +4228,57 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const operatorName = approval?.operatorName || workspace?.operatorName || 'مستخدم_عام';
     const operatorPhone = approval?.operatorPhone || workspace?.operatorPhone || '';
     const deviceId = approval?.deviceId || workspace?.deviceId || cleanKey;
+    const phoneDigits = operatorPhone.replace(/\D/g, '');
+    const relatedSummaries = userWorkspacesStore.listSummaries().filter((summary) =>
+      summary.userKey === cleanKey || summary.deviceId === deviceId ||
+      Boolean(phoneDigits && summary.operatorPhone.replace(/\D/g, '') === phoneDigits)
+    );
+    const deviceIds = [...new Set([
+      deviceId,
+      approval?.deviceId,
+      ...userApprovalStore.getDeviceIds(cleanKey),
+      ...relatedSummaries.map((summary) => summary.deviceId),
+    ].filter((value): value is string => Boolean(value)))];
     const ban = bannedUsersStore.banUser({
       userKey: approval?.userKey || cleanKey,
       deviceId,
+      deviceIds,
       operatorName,
       operatorPhone,
+      uid: approval?.publicId,
       reason: 'حُذف وحُظر من لوحة تحكم المالك — لا يرجع تلقائياً',
       bannedBy: owner.email,
     });
-    await bannedUsersStore.flushPersistence().catch(() => undefined);
+    try {
+      await bannedUsersStore.flushPersistence();
+    } catch (err) {
+      console.error('Deleted-user ban durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ الحظر؛ لم تُحذف هوية المزامنة أو مساحة المستخدم.' });
+      return;
+    }
     const deletedApproval = userApprovalStore.deleteUser(cleanKey);
+    try {
+      await userApprovalStore.flushPersistence();
+    } catch (err) {
+      console.error('Deleted-user identity durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'حُفظ الحظر، لكن تعذر حفظ إزالة هوية المزامنة؛ لم تُحذف مساحة المستخدم.' });
+      return;
+    }
     // Delete the workspace under every key this identity may have synced
     // with (approval key, device key, same phone), not just the URL key.
-    const phoneDigits = operatorPhone.replace(/\D/g, '');
-    const workspaceKeys = new Set<string>([cleanKey, deviceId]);
+    const workspaceKeys = new Set<string>([cleanKey, ...deviceIds]);
     if (approval?.userKey) workspaceKeys.add(approval.userKey);
-    for (const summary of userWorkspacesStore.listSummaries()) {
-      if (
-        summary.deviceId === deviceId ||
-        (phoneDigits && summary.operatorPhone.replace(/\D/g, '') === phoneDigits)
-      ) {
-        workspaceKeys.add(summary.userKey);
-      }
-    }
+    for (const summary of relatedSummaries) workspaceKeys.add(summary.userKey);
     let deletedWorkspaces = 0;
     for (const key of workspaceKeys) {
       if (userWorkspacesStore.deleteWorkspace(key)) deletedWorkspaces += 1;
+    }
+    try {
+      await userWorkspacesStore.flushPersistence();
+    } catch (err) {
+      console.error('Deleted-user workspace durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'حُفظ الحظر وإزالة الهوية، لكن تعذر تأكيد حذف مساحة المستخدم في التخزين الدائم.' });
+      return;
     }
     telemetryStore.recordEvent({
       deviceId,
@@ -3640,6 +4289,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       version: APP_VERSION,
       metadata: { targetUserKey: ban.userKey, deletedBy: owner.email },
     });
+    try {
+      await telemetryStore.flushPersistence();
+    } catch (err) {
+      console.error('Deleted-user audit event durable flush failed:', err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'حُفظ الحظر وإزالة الهوية ومساحة المستخدم، لكن تعذر حفظ سجل التدقيق.' });
+      return;
+    }
     res.json({
       ok: true,
       deletedKey: cleanKey,
@@ -3758,91 +4414,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   // clients upload only changed records and download only records
   // changed since their version — never the full customer payload,
   // protecting the free Neon quota. Operator/owner session required.
-  type CustomerSyncEntry = { record: Record<string, unknown>; seq: number; deleted?: boolean };
-  type CustomerSyncStore = { seq: number; entries: Record<string, CustomerSyncEntry> };
   const customerSyncFilePath = path.join(serverDataDir, 'customer-sync.json');
-  const sanitizeCustomerSyncStore = (raw: unknown): CustomerSyncStore => {
-    const source = raw && typeof raw === 'object' && !Array.isArray(raw)
-      ? raw as Record<string, unknown>
-      : {};
-    const rawEntries = source.entries && typeof source.entries === 'object' && !Array.isArray(source.entries)
-      ? source.entries as Record<string, unknown>
-      : {};
-    const entries: Record<string, CustomerSyncEntry> = {};
-    for (const [key, value] of Object.entries(rawEntries)) {
-      if (!key || key.length > 200 || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
-      if (Object.keys(entries).length >= 10_000) break;
-      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
-      const entry = value as Record<string, unknown>;
-      if (!entry.record || typeof entry.record !== 'object' || Array.isArray(entry.record)) continue;
-      entries[key] = {
-        record: entry.record as Record<string, unknown>,
-        seq: Math.max(0, Math.floor(Number(entry.seq) || 0)),
-        ...(entry.deleted === true ? { deleted: true } : {}),
-      };
-    }
-    return { seq: Math.max(0, Math.floor(Number(source.seq) || 0)), entries };
-  };
-  const mergeCustomerSyncStores = (...sources: CustomerSyncStore[]): CustomerSyncStore => {
-    const merged: CustomerSyncStore = { seq: 0, entries: {} };
-    for (const source of sources) {
-      merged.seq = Math.max(merged.seq, source.seq);
-      for (const [key, entry] of Object.entries(source.entries)) {
-        if (!merged.entries[key] || entry.seq >= merged.entries[key].seq) merged.entries[key] = entry;
-      }
-    }
-    return merged;
-  };
-  const loadCustomerSyncStore = async (): Promise<CustomerSyncStore> => {
-    let local: CustomerSyncStore = { seq: 0, entries: {} };
-    try {
-      local = sanitizeCustomerSyncStore(readJsonWithBackupFallback<unknown>(customerSyncFilePath).data);
-    } catch { /* first run */ }
-    if (!socialDurableAdapter?.loadCollection) return local;
-    const remoteRaw = await socialDurableAdapter.loadCollection('customerSync').catch(() => null);
-    return mergeCustomerSyncStores(local, sanitizeCustomerSyncStore(remoteRaw));
-  };
-  const saveCustomerSyncStore = async (store: CustomerSyncStore): Promise<void> => {
-    let localError: unknown;
-    try {
-      atomicWriteJsonSync(customerSyncFilePath, store);
-    } catch (err) {
-      localError = err;
-    }
-    if (socialDurableAdapter) {
-      await socialDurableAdapter.save('customerSync', store);
-      return;
-    }
-    if (localError) throw localError;
-  };
-  const importCustomerSyncBackup = async (raw: unknown): Promise<number> => {
-    const current = await loadCustomerSyncStore();
-    const backup = sanitizeCustomerSyncStore(raw);
-    // Any revival must receive a sequence higher than both snapshots.
-    current.seq = Math.max(current.seq, backup.seq);
-    let restored = 0;
-    for (const [key, incoming] of Object.entries(backup.entries)) {
-      const existing = current.entries[key];
-      if (!existing) {
-        current.entries[key] = incoming;
-        restored += incoming.deleted ? 0 : 1;
-      } else if (incoming.deleted) {
-        // A backup deletion marker never deletes a currently live record.
-        if (existing.deleted && incoming.seq > existing.seq) current.entries[key] = incoming;
-      } else if (existing.deleted) {
-        // Explicitly restoring an older backup revives the saved record.
-        current.seq += 1;
-        current.entries[key] = { ...incoming, seq: current.seq, deleted: undefined };
-        delete current.entries[key].deleted;
-        restored += 1;
-      } else if (incoming.seq > existing.seq) {
-        current.entries[key] = incoming;
-      }
-    }
-    current.seq = Math.max(current.seq, backup.seq);
-    await saveCustomerSyncStore(current);
-    return restored;
-  };
+  const customerSyncRepository = createCustomerSyncRepository({
+    adapter: socialDurableAdapter,
+    readLocal: () => readJsonWithBackupFallback<unknown>(customerSyncFilePath).data,
+    writeLocal: (store) => atomicWriteJsonSync(customerSyncFilePath, store),
+  });
+  const loadCustomerSyncStore = customerSyncRepository.loadCurrent;
+  const importCustomerSyncBackup = customerSyncRepository.restoreBackup;
   app.post('/api/customer-sync/diff', async (req, res) => {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);
@@ -3868,40 +4447,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const changed = Array.isArray(body.changed) ? body.changed.slice(0, 10000) : [];
       const deletedKeys = Array.isArray(body.deletedKeys)
         ? body.deletedKeys.map((v) => String(v).slice(0, 200)).slice(0, 10000) : [];
-      const store = await loadCustomerSyncStore();
-      let dirty = false;
-      for (const raw of changed) {
-        if (!raw || typeof raw !== 'object') continue;
-        const record = raw as Record<string, unknown>;
-        const key = String(record.key ?? '');
-        if (!key || key.length > 200) continue;
-        store.seq += 1;
-        const prev = store.entries[key]?.record;
-        store.entries[key] = {
-          record: { ...(prev ?? {}), ...record },
-          seq: store.seq,
-        };
-        dirty = true;
-      }
-      for (const key of deletedKeys) {
-        if (!store.entries[key]) continue;
-        store.seq += 1;
-        store.entries[key] = { record: { key }, seq: store.seq, deleted: true };
-        dirty = true;
-      }
-      if (dirty) await saveCustomerSyncStore(store);
-      const incoming = Object.values(store.entries)
-        .filter((e) => e.seq > knownVersion && !e.deleted)
-        .map((e) => e.record);
-      const incomingDeleted = Object.entries(store.entries)
-        .filter(([, e]) => e.seq > knownVersion && e.deleted)
-        .map(([key]) => key);
+      await customerSyncRepository.applyBatch(changed, deletedKeys);
+      const diff = await customerSyncRepository.getDiff(knownVersion);
       res.json({
         ok: true,
-        version: store.seq,
+        version: diff.seq,
         durable: Boolean(socialDurableAdapter),
-        incoming,
-        deletedKeys: incomingDeleted,
+        incoming: diff.incoming,
+        deletedKeys: diff.deletedKeys,
       });
     } catch (err) {
       console.error('Customer sync error:', err);
@@ -3995,8 +4548,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         template: toPublicSharedTemplate(created),
       });
     } catch (err) {
-      res.status(400).json({
+      const atCapacity = err instanceof TemplateCapacityError;
+      res.status(atCapacity ? 409 : 400).json({
         ok: false,
+        ...(atCapacity ? { code: 'template_limit_reached' } : {}),
         error: err instanceof Error ? err.message : 'تعذر حفظ القالب.',
       });
     }
@@ -4034,26 +4589,35 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   app.post('/api/dashboard/templates', (req, res) => {
     if (!requireOwnerSession(req, res)) return;
     const body = (req.body || {}) as Record<string, unknown>;
-    const created = templatesStore.createTemplate({
-      name: body.name,
-      description: body.description,
-      category: body.category,
-      programName: body.programName,
-      columnTitles: body.columnTitles,
-      customColumns: body.customColumns,
-      excelStyle: body.excelStyle,
-      analyticsLayout: body.analyticsLayout,
-      kind: body.kind,
-      codeDefinition: body.codeDefinition,
-      // Explicit owner add: still opt-in for users — a code template the
-      // owner publishes from the dashboard appears in the program gallery,
-      // and each user still applies it themselves.
-      isActive: body.isActive === true,
-      createdByName: body.createdByName,
-      createdByPhone: body.createdByPhone,
-      createdByDeviceId: body.createdByDeviceId,
-    });
-    res.status(201).json({ ok: true, template: created });
+    try {
+      const created = templatesStore.createTemplate({
+        name: body.name,
+        description: body.description,
+        category: body.category,
+        programName: body.programName,
+        columnTitles: body.columnTitles,
+        customColumns: body.customColumns,
+        excelStyle: body.excelStyle,
+        analyticsLayout: body.analyticsLayout,
+        kind: body.kind,
+        codeDefinition: body.codeDefinition,
+        // Explicit owner add: still opt-in for users — a code template the
+        // owner publishes from the dashboard appears in the program gallery,
+        // and each user still applies it themselves.
+        isActive: body.isActive === true,
+        createdByName: body.createdByName,
+        createdByPhone: body.createdByPhone,
+        createdByDeviceId: body.createdByDeviceId,
+      });
+      res.status(201).json({ ok: true, template: created });
+    } catch (err) {
+      const atCapacity = err instanceof TemplateCapacityError;
+      res.status(atCapacity ? 409 : 400).json({
+        ok: false,
+        ...(atCapacity ? { code: 'template_limit_reached' } : {}),
+        error: err instanceof Error ? err.message : 'تعذر حفظ القالب.',
+      });
+    }
   });
 
   app.patch('/api/dashboard/templates/:id', (req, res) => {
@@ -4163,6 +4727,24 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, profiles: socialStore.listDirectoryProfiles() });
   });
 
+  app.get('/api/community/posts/notification-feed', async (req, res) => {
+    await socialStore.refreshFromDurable();
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    const since = typeof req.query.since === 'string' ? req.query.since : undefined;
+    if (since !== undefined && !Number.isFinite(Date.parse(since))) {
+      res.status(400).json({ ok: false, error: 'قيمة since غير صالحة.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const page = socialStore.listPostsNotificationPage({
+      limit: req.query.limit ?? 30,
+      cursor: req.query.cursor,
+      since,
+    });
+    res.json({ ok: true, ...page });
+  });
+
   app.get('/api/posts', async (req, res) => {
     await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
@@ -4177,12 +4759,84 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, posts: socialStore.listPosts().map(withSignedVideoUrls) });
   });
 
+  app.get('/api/community/posts/read-state', async (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const state = await communityPostReadStateStore.get(actor.callerKey);
+      res.json({ ok: true, ...state });
+    } catch (err) {
+      console.error('Community post read-state load failed:', err instanceof Error ? err.message : err);
+      res.status(503).json({ ok: false, code: 'read_state_unavailable' });
+    }
+  });
+
+  app.post('/api/community/posts/read-state', async (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    const body = actor.body;
+    if (
+      (body.postIds !== undefined && !Array.isArray(body.postIds)) ||
+      (body.lastSeenPostAt !== undefined &&
+        (typeof body.lastSeenPostAt !== 'string' || !Number.isFinite(Date.parse(body.lastSeenPostAt)))) ||
+      (!Array.isArray(body.postIds) && typeof body.lastSeenPostAt !== 'string' && body.initialized !== true)
+    ) {
+      res.status(400).json({ ok: false, code: 'invalid_read_state' });
+      return;
+    }
+    try {
+      const state = await communityPostReadStateStore.markSeen(actor.callerKey, {
+        postIds: body.postIds,
+        lastSeenPostAt: body.lastSeenPostAt,
+        initialized: body.initialized,
+      });
+      res.json({ ok: true, ...state });
+    } catch (err) {
+      console.error('Community post read-state save failed:', err instanceof Error ? err.message : err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable' });
+    }
+  });
+
   app.get('/api/posts/shorts', async (req, res) => {
     await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const page = socialStore.listShortsPage({ limit: req.query.limit, cursor: req.query.cursor });
     res.json({ ok: true, ...page, posts: page.posts.map(withSignedVideoUrls) });
+  });
+
+  app.post('/api/community/posts/:id/translate', async (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    res.setHeader('Cache-Control', 'no-store');
+    if (!takeRateLimitSlot(`community-post-translate:${getRequestIp(req)}:${actor.callerKey}`, 12, 10 * 60 * 1000)) {
+      res.status(429).json({ ok: false, errorCode: 'RATE_LIMITED' });
+      return;
+    }
+    await socialStore.refreshFromDurable();
+    const result = await translateVisibleCommunityPost({
+      postId: req.params.id,
+      targetLanguage: actor.body.targetLanguage,
+      listVisiblePosts: () => socialStore.listPosts(),
+      cache: communityPostTranslationCache,
+      getAiVisionKeys: async () => [
+        ...await resolvedUserAiVisionKeys(actor.callerKey),
+        ...(actor.isOwner ? resolvedAiVisionKeys() : []),
+      ],
+    });
+    if (!result.ok) {
+      res.status(result.statusCode).json({ ok: false, errorCode: result.code });
+      return;
+    }
+    res.json({
+      ok: true,
+      postId: result.postId,
+      targetLanguage: result.targetLanguage,
+      sourceHash: result.sourceHash,
+      translation: result.translation,
+      cacheHit: result.cacheHit,
+    });
   });
 
   // One quality rendition per request (binary body, metadata in query).
@@ -4396,6 +5050,20 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   app.patch('/api/dashboard/whatsapp-settings', async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
     const body = (req.body || {}) as Record<string, unknown>;
+    const addedAiKey = body.aiApiKeyAdd as { provider?: unknown; apiKey?: unknown } | undefined;
+    const legacyGeminiKey = typeof body.geminiApiKey === 'string' ? body.geminiApiKey.trim() : '';
+    if (
+      (legacyGeminiKey && !isValidAiApiKey(body.geminiApiKey)) ||
+      (addedAiKey && isAiVisionProvider(addedAiKey.provider) &&
+        addedAiKey.apiKey !== undefined && !isValidAiApiKey(addedAiKey.apiKey))
+    ) {
+      res.status(400).json({
+        ok: false,
+        code: 'invalid_ai_api_key',
+        error: 'مفتاح AI غير صالح؛ يجب أن يكون بين 10 و8192 حرفًا دون محارف تحكم.',
+      });
+      return;
+    }
     const settings = whatsAppSettingsStore.update({
       ...(body.alertPhone !== undefined ? { alertPhone: String(body.alertPhone) } : {}),
       ...(body.alertsEnabled !== undefined
@@ -4419,8 +5087,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         if (
           add &&
           isAiVisionProvider(add.provider) &&
-          typeof add.apiKey === 'string' &&
-          add.apiKey.trim().length >= 10 &&
+          isValidAiApiKey(add.apiKey) &&
           current.length < 12
         ) {
           return {
@@ -4693,6 +5360,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.get('/api/chat/threads', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
@@ -4707,7 +5375,149 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
+  app.get('/api/groups', async (req, res) => {
+    await socialStore.refreshFromDurable();
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    if (actor.callerKey === 'unknown_user') {
+      res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لعرض المجموعات.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, groups: socialStore.listThreadsForCaller(actor.callerKey).filter((t) => t.kind === 'group') });
+  });
+
+  app.post('/api/groups', async (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    if (actor.callerKey === 'unknown_user') {
+      res.status(400).json({ ok: false, error: 'أكمل تسجيل بياناتك قبل إنشاء مجموعة.' });
+      return;
+    }
+    const requested = Array.isArray(actor.body.memberKeys) ? actor.body.memberKeys : [];
+    if (requested.length > 100) {
+      res.status(400).json({ ok: false, error: 'الحد الأقصى لأعضاء المجموعة 100.' });
+      return;
+    }
+    const memberKeys = [...new Set(requested.map((key: unknown) => sanitizeTextField(key, 80)).filter(Boolean))];
+    for (const memberKey of memberKeys) {
+      if (memberKey === actor.callerKey) continue;
+      const approval = userApprovalStore.getByPublicId(memberKey);
+      if (!approval || approval.status !== 'approved') {
+        res.status(400).json({ ok: false, error: 'لا يمكن إضافة حساب غير معتمد إلى المجموعة.' });
+        return;
+      }
+    }
+    try {
+      const group = socialStore.createGroup({ callerKey: actor.callerKey, title: actor.body.title, memberKeys });
+      recordCommunityAudit({
+        actorName: actor.operatorName || 'مستخدم',
+        actorPhone: actor.operatorPhone,
+        deviceId: actor.deviceId,
+        actionType: 'COMMUNITY_GROUP_CREATE',
+        summary: `إنشاء مجموعة مجتمع: ${group.title}`,
+        targetId: group.id,
+      });
+      if (!(await flushSocialOr503(res))) return;
+      res.status(201).json({ ok: true, group });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'تعذر إنشاء المجموعة.' });
+    }
+  });
+
+  app.get('/api/groups/:id/messages', async (req, res) => {
+    await socialStore.refreshFromDurable();
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    const groupId = sanitizeTextField(req.params.id, 80);
+    if (!socialStore.isGroupMember(groupId, actor.callerKey)) {
+      res.status(403).json({ ok: false, error: 'هذه المجموعة متاحة لأعضائها فقط.' });
+      return;
+    }
+    const page = socialStore.getGroupMessages({ callerKey: actor.callerKey, groupId, limit: req.query.limit, beforeId: req.query.beforeId });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, callerKey: actor.callerKey, groupId, messages: page.messages, hasMore: page.hasMore, nextBeforeId: page.nextBeforeId, total: page.total });
+  });
+
+  app.post('/api/groups/:id/messages', async (req, res) => {
+    try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const groupId = sanitizeTextField(req.params.id, 80);
+      if (!socialStore.isGroupMember(groupId, actor.callerKey)) {
+        res.status(403).json({ ok: false, error: 'هذه المجموعة متاحة لأعضائها فقط.' });
+        return;
+      }
+      if (!takeRateLimitSlot(`chat-send:${getRequestIp(req)}:${actor.callerKey}`, 90, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد الرسائل المسموح بها مؤقتاً.' });
+        return;
+      }
+      if (!actor.isOwner && !dailyWriteLimiter.consume(actor.deviceId).allowed) {
+        res.status(429).json({ ok: false, error: 'تم بلوغ الحد اليومي للكتابات لهذا الجهاز.' });
+        return;
+      }
+      const message = socialStore.sendGroupMessage({
+        callerKey: actor.callerKey,
+        groupId,
+        senderName: actor.operatorName,
+        text: actor.body.text,
+        clientTempId: actor.body.clientTempId,
+      });
+      recordCommunityAudit({
+        actorName: actor.operatorName || 'مستخدم',
+        actorPhone: actor.operatorPhone,
+        deviceId: actor.deviceId,
+        actionType: 'COMMUNITY_CHAT_SEND',
+        summary: `رسالة مجموعة: ${message.recipientName}`,
+        targetId: message.id,
+      });
+      if (!(await flushSocialOr503(res))) return;
+      res.json({ ok: true, message });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'تعذر إرسال الرسالة.' });
+    }
+  });
+
+  app.post('/api/groups/:id/read', async (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    const groupId = sanitizeTextField(req.params.id, 80);
+    if (!socialStore.isGroupMember(groupId, actor.callerKey)) {
+      res.status(403).json({ ok: false, error: 'هذه المجموعة متاحة لأعضائها فقط.' });
+      return;
+    }
+    const updatedCount = socialStore.markGroupRead(actor.callerKey, groupId);
+    if (!(await flushSocialOr503(res))) return;
+    res.json({ ok: true, updatedCount });
+  });
+
+  app.post('/api/chat/messages/:id/hide', async (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    const scope = actor.body.scope === 'everyone' ? 'everyone' : actor.body.scope === 'me' ? 'me' : null;
+    if (!scope) {
+      res.status(400).json({ ok: false, error: 'حدد نطاق الإخفاء: me أو everyone.' });
+      return;
+    }
+    const outcome = socialStore.hideChatMessage({ messageId: req.params.id, callerKey: actor.callerKey, scope });
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error });
+      return;
+    }
+    recordCommunityAudit({
+      actorName: actor.operatorName || 'مستخدم',
+      actorPhone: actor.operatorPhone,
+      deviceId: actor.deviceId,
+      actionType: 'COMMUNITY_CHAT_HIDE',
+      summary: scope === 'everyone' ? 'إخفاء رسالة لدى جميع المشاركين' : 'إخفاء رسالة لدى المستخدم فقط',
+      targetId: req.params.id,
+    });
+    if (!(await flushSocialOr503(res))) return;
+    res.json({ ok: true, hiddenId: req.params.id, scope });
+  });
+
   app.get('/api/chat/messages', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
@@ -5156,9 +5966,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   // ---------------- Owner Dashboard: Posts, Chats, & Moderation ----------------
   app.get('/api/dashboard/posts', async (req, res) => {
+    const access = await requireDashboardPermission(req, res, 'community.posts.view');
+    if (!access) return;
     await socialStore.refreshFromDurable();
-    res.setHeader('Cache-Control', 'no-store');
-    if (!requireOwnerSession(req, res)) return;
     res.json({
       ok: true,
       posts: socialStore.listPosts().map(withSignedVideoUrls),
@@ -5167,7 +5977,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/dashboard/posts', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!requireOwnerSession(req, res)) return;
+    const access = await requireDashboardPermission(req, res, 'community.posts.create');
+    if (!access) return;
     try {
       const { title, authorName, operatorName, text, imageDataUrl, isPinned, video } = req.body || {};
       await mediaStore.refreshFromDurable();
@@ -5180,12 +5991,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         isOwner: true,
         callerKey: 'system_admin',
         deviceId: 'system_admin',
-        operatorName: authorName || operatorName || 'إدارة نظام المتابعة',
+        operatorName: access.session.isOwner
+          ? authorName || operatorName || 'إدارة نظام المتابعة'
+          : access.session.email,
         title,
         text,
         imageDataUrl,
         ...(videoCheck.video ? { video: videoCheck.video } : {}),
-        isPinned: Boolean(isPinned),
+        isPinned: access.session.isOwner && Boolean(isPinned),
       });
       if (videoCheck.video && post.video) {
         mediaStore.attachToPost({
@@ -5198,7 +6011,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
       recordCommunityAudit({
         actorName: post.authorName,
-        deviceId: 'owner_dashboard',
+        deviceId: access.session.isOwner ? 'owner_dashboard' : `dashboard_staff:${access.session.email}`,
         actionType: 'COMMUNITY_POST_CREATE',
         summary: `نشر منشور مجتمع من الداشبورد: ${(post.title || post.text || '').slice(0, 80)}`,
         postId: post.id,
@@ -5223,12 +6036,20 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.delete('/api/dashboard/posts/:id', async (req, res) => {
+  app.get('/api/dashboard/groups', async (req, res) => {
+    await socialStore.refreshFromDurable();
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
+    res.json({ ok: true, groups: socialStore.listGroupsForOwner() });
+  });
+
+  app.delete('/api/dashboard/posts/:id', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const access = await requireDashboardPermission(req, res, 'community.posts.delete');
+    if (!access) return;
     const outcome = socialStore.deletePost({
       postId: req.params.id,
-      callerKey: 'owner',
+      callerKey: access.session.isOwner ? 'owner' : `dashboard_${access.session.email}`,
       isOwner: true,
     });
     if (!outcome.ok) {
@@ -5237,8 +6058,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
     mediaStore.deleteByPostId(req.params.id);
     recordCommunityAudit({
-      actorName: 'إدارة نظام المتابعة',
-      deviceId: 'owner_dashboard',
+      actorName: access.session.email,
+      deviceId: access.session.isOwner ? 'owner_dashboard' : `dashboard_staff:${access.session.email}`,
       actionType: 'COMMUNITY_POST_DELETE',
       summary: 'حذف منشور مجتمع من الداشبورد بواسطة المالك',
       postId: req.params.id,
@@ -5249,15 +6070,15 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.patch('/api/dashboard/posts/:id', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!requireOwnerSession(req, res)) return;
+    const access = await requireDashboardPermission(req, res, 'community.posts.edit');
+    if (!access) return;
     const { title, authorName, isPinned, text, imageDataUrl, removeImage } = req.body || {};
     const outcome = socialStore.updatePost({
       postId: req.params.id,
-      callerKey: 'owner',
+      callerKey: access.session.isOwner ? 'owner' : `dashboard_${access.session.email}`,
       isOwner: true,
       title,
-      authorName,
-      isPinned,
+      ...(access.session.isOwner ? { authorName, isPinned } : {}),
       text,
       imageDataUrl,
       removeImage,
@@ -5272,27 +6093,28 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   // إدارة التعليقات من الداشبورد (عرض + حذف) دون فقدانها
   app.get('/api/dashboard/posts/:id/comments', async (req, res) => {
+    const access = await requireDashboardPermission(req, res, 'community.posts.view');
+    if (!access) return;
     await socialStore.refreshFromDurable();
-    res.setHeader('Cache-Control', 'no-store');
-    if (!requireOwnerSession(req, res)) return;
     const cleanId = sanitizeTextField(req.params.id, 64);
     res.json({ ok: true, postId: cleanId, comments: socialStore.listCommentsForPost(cleanId) });
   });
 
   app.get('/api/dashboard/comments', async (req, res) => {
+    const access = await requireDashboardPermission(req, res, 'community.posts.view');
+    if (!access) return;
     await socialStore.refreshFromDurable();
-    res.setHeader('Cache-Control', 'no-store');
-    if (!requireOwnerSession(req, res)) return;
     res.json({ ok: true, comments: socialStore.listAllPostComments() });
   });
 
   app.delete('/api/dashboard/posts/:id/comments/:commentId', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!requireOwnerSession(req, res)) return;
+    const access = await requireDashboardPermission(req, res, 'community.comments.delete');
+    if (!access) return;
     const outcome = socialStore.deleteComment({
       commentId: req.params.commentId,
       postId: req.params.id,
-      callerKey: 'owner',
+      callerKey: access.session.isOwner ? 'owner' : `dashboard_${access.session.email}`,
       isOwner: true,
     });
     if (!outcome.ok) {
@@ -5329,6 +6151,18 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
     if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, deletedId: req.params.id });
+  });
+
+  app.post('/api/dashboard/chats/:id/restore', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    const outcome = socialStore.restoreChatMessage(req.params.id);
+    if (!outcome.ok || !outcome.message) {
+      res.status(outcome.status).json({ ok: false, error: 'الرسالة غير موجودة في الأرشيف.' });
+      return;
+    }
+    if (!(await flushSocialOr503(res))) return;
+    res.json({ ok: true, message: outcome.message });
   });
 
   // ---------------- Pinned-post guard + full server backup (v2.0.36) ----------------
@@ -5388,6 +6222,32 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const notesTombstones = await loadNotesTombstones();
     const voiceSearchHistory = await loadVoiceSearchHistoryMap();
     const customerSync = await loadCustomerSyncStore();
+    const sqlTelemetryRows = await exportAllTelemetryEventsForBackup();
+    const telemetryEvents = combineTelemetryBackupSnapshots(
+      sqlTelemetryRows || [],
+      telemetryStore.exportBackupSnapshot(),
+    );
+    const storedUserAiKeys = await userAiKeyStore.exportBackupSnapshot();
+    const userAiKeyCount = Object.values(storedUserAiKeys).reduce((sum, entries) => sum + entries.length, 0);
+    if (userAiKeyCount > 0 && !serverEnv.backupEncryptionKeyConfigured) {
+      throw new BackupEncryptionConfigurationError();
+    }
+    const userAiKeys: Record<string, unknown[]> = {};
+    for (const [collection, entries] of Object.entries(storedUserAiKeys)) {
+      userAiKeys[collection] = entries.map((entry) => {
+        const plaintext = decryptAutomationSecret(entry.keyEnc, serverEnv.dashboardSigningSecret);
+        if (!plaintext) throw new Error('A stored user AI key could not be decrypted for backup.');
+        return {
+          ...entry,
+          keyEnc: encryptBackupSecret(plaintext, serverEnv.backupEncryptionKey, `${collection}:${entry.id}`),
+        };
+      });
+    }
+    const whatsappSettings = JSON.parse(JSON.stringify(whatsAppSettingsStore.get())) as Record<string, unknown>;
+    // Legacy owner/automation key settings use the dashboard-signing key and
+    // are deliberately excluded until they have their own explicit backup path.
+    delete whatsappSettings.aiApiKeys;
+    delete whatsappSettings.geminiApiKeyEnc;
     return {
       userApprovals: userApprovalStore.exportRaw(),
       userWorkspaces: userWorkspacesStore.exportRaw(),
@@ -5399,17 +6259,18 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       posts: (social.posts as unknown[]) || [],
       comments: (social.comments as unknown[]) || [],
       chats: (social.chats as unknown[]) || [],
+      groups: (social.groups as unknown[]) || [],
+      groupMemberships: (social.groupMemberships as unknown[]) || [],
+      messageHides: (social.messageHides as unknown[]) || [],
       tombstones: social.tombstones as { posts: string[]; comments: string[]; chats: string[] },
       media: mediaStore.exportSnapshot(),
-      telemetryEvents: telemetryStore.exportBackupSnapshot(),
+      telemetryEvents,
       notes: JSON.parse(JSON.stringify(notes)) as Record<string, unknown>,
       voiceSearchHistory: JSON.parse(JSON.stringify(voiceSearchHistory)) as Record<string, unknown[]>,
       templates: templatesStore.exportSnapshot(),
-      // AI-key settings must survive a wipe+restore too. Secrets stay
-      // encrypted; rejected automation fields are forced off on sanitize.
-      whatsappSettings: JSON.parse(
-        JSON.stringify(whatsAppSettingsStore.get())
-      ) as Record<string, unknown>,
+      whatsappSettings,
+      userAiKeys,
+      aiKeyBackupEncryption: userAiKeyCount > 0 ? BACKUP_ENCRYPTION_FORMAT : null,
       whatsappImports: whatsAppImportStore.list() as unknown[],
       notesTombstones: JSON.parse(JSON.stringify(notesTombstones)) as Record<
         string,
@@ -5425,10 +6286,25 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(429).json({ ok: false, error: 'تم تجاوز عدد مرات تنزيل النسخة الاحتياطية مؤقتاً.' });
       return;
     }
-    const envelope = buildFullBackupEnvelope({
-      appVersion: APP_VERSION,
-      data: await collectFullBackupData(),
-    });
+    let envelope;
+    try {
+      envelope = buildFullBackupEnvelope({
+        appVersion: APP_VERSION,
+        data: await collectFullBackupData(),
+      });
+    } catch (error) {
+      if (error instanceof BackupEncryptionConfigurationError) {
+        res.status(503).json({
+          ok: false,
+          code: error.code,
+          error: 'مفاتيح AI موجودة، لكن مفتاح النسخ المستقل WFM_BACKUP_ENCRYPTION_KEY غير مضبوط أو غير صالح؛ لم تُنشأ نسخة جزئية.',
+        });
+        return;
+      }
+      console.error('Full backup export failed:', error instanceof Error ? error.message : 'unknown error');
+      res.status(503).json({ ok: false, error: 'تعذر إنشاء النسخة كاملة؛ لم يتم تنزيل ملف جزئي.' });
+      return;
+    }
     const stamp = envelope.exportedAt.replace(/[:.]/g, '-').slice(0, 19);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader(
@@ -5450,10 +6326,67 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(400).json({ ok: false, error: parsed.error });
       return;
     }
-    const data = parsed.envelope.data;
+    const parsedData = parsed.envelope.data;
+    const requestedRestoreSelection = parseFullBackupRestoreSelection(
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? (req.body as Record<string, unknown>).restoreSelection
+        : undefined
+    );
+    const userAiKeysForRestore: Record<string, unknown[]> = {};
+    const backupUserAiKeyCount = Object.values(parsedData.userAiKeys).reduce((sum, entries) => sum + entries.length, 0);
+    if (backupUserAiKeyCount > 0 && !serverEnv.backupEncryptionKeyConfigured) {
+      res.status(503).json({
+        ok: false,
+        code: 'backup_encryption_key_required',
+        error: 'تحتوي النسخة على مفاتيح AI مشفرة، لكن مفتاح WFM_BACKUP_ENCRYPTION_KEY الثابت غير مضبوط أو غير صالح؛ لم تبدأ الاستعادة.',
+      });
+      return;
+    }
+    try {
+      for (const [collection, entries] of Object.entries(parsedData.userAiKeys)) {
+        userAiKeysForRestore[collection] = entries.map((rawEntry) => {
+          const entry = rawEntry as Record<string, unknown>;
+          const plaintext = decryptBackupSecret(
+            entry.keyEnc,
+            serverEnv.backupEncryptionKey,
+            `${collection}:${String(entry.id)}`,
+          );
+          if (!plaintext || !isValidAiApiKey(plaintext)) throw new Error('Backup AI key failed authenticated validation.');
+          return { ...entry, keyEnc: encryptAutomationSecret(plaintext, serverEnv.dashboardSigningSecret) };
+        });
+      }
+    } catch (error) {
+      if (error instanceof BackupEncryptionConfigurationError) {
+        res.status(503).json({ ok: false, code: 'backup_encryption_key_required', error: 'مفتاح تشفير النسخة غير متاح؛ لم تبدأ الاستعادة.' });
+        return;
+      }
+      res.status(400).json({ ok: false, code: 'backup_ai_key_validation_failed', error: 'تعذر التحقق من مفاتيح AI المشفرة في النسخة؛ لم تبدأ الاستعادة.' });
+      return;
+    }
+    const data = { ...parsedData, userAiKeys: userAiKeysForRestore };
+    let sqlTelemetryRowsRestored = 0;
+    try {
+      const selectedSqlTelemetryRows = selectSqlTelemetryRowsForRestore(
+        data.telemetryEvents,
+        requestedRestoreSelection.telemetryEvents,
+      );
+      sqlTelemetryRowsRestored = await restoreMissingTelemetryEventsFromBackup(selectedSqlTelemetryRows);
+    } catch (error) {
+      console.error('Selected SQL telemetry restore failed before other backup merges:', error instanceof Error ? error.message : 'unknown error');
+      res.status(503).json({
+        ok: false,
+        code: 'telemetry_sql_restore_failed',
+        error: 'تعذر استعادة أحداث SQL المحددة بأمان؛ لم يبدأ دمج بقية بيانات النسخة.',
+      });
+      return;
+    }
     await socialStore.refreshFromDurable();
     await telemetryStore.refreshFromDurable().catch(() => undefined);
     await mediaStore.refreshFromDurable(true).catch(() => undefined);
+    const userAiKeysRestored = await userAiKeyStore.importBackupMerge(
+      data.userAiKeys,
+      requestedRestoreSelection.userAiKeys,
+    );
     const accountKeyByLegacyKey = new Map<string, string>();
     for (const rawApproval of data.userApprovals) {
       if (!rawApproval || typeof rawApproval !== 'object' || Array.isArray(rawApproval)) continue;
@@ -5486,27 +6419,46 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const backupNotes = remapAccountMap(data.notes);
     const backupNoteTombstones = remapAccountMap(data.notesTombstones);
     const backupVoiceSearchHistory = remapAccountMap(data.voiceSearchHistory);
+    const remapSelectedPairs = (pairs: Array<{ userKey: string; id: string }>) => pairs.map((pair) => ({
+      ...pair,
+      userKey: accountKeyByLegacyKey.get(pair.userKey) || pair.userKey,
+    }));
+    const selectedWorkspaceReports = remapSelectedPairs(requestedRestoreSelection.workspaceReports);
+    const selectedNotes = remapSelectedPairs(requestedRestoreSelection.notes);
     // Safe merge everywhere: union by id, newer/safer record wins,
     // tombstones win. A restore never deletes current server data.
     const counts = {
       userApprovals: userApprovalStore.importMerge(data.userApprovals),
       userWorkspaces: userWorkspacesStore.importBackupMerge(data.userWorkspaces, {
         accountKeyByLegacyKey,
+        restoreSelection: selectedWorkspaceReports,
       }).workspaces,
-      customerSyncEntries: await importCustomerSyncBackup(data.customerSync),
+      customerSyncEntries: await importCustomerSyncBackup(data.customerSync, requestedRestoreSelection.customerSync),
       bannedUsers: bannedUsersStore.importMerge(data.bannedUsers),
       registeredUsers: userRegistrationStore.importMerge(data.registeredUsers),
       joinRequests: 0, // legacy backup field ignored
-      templates: templatesStore.importMerge(data.templates, { resurrectFromBackup: true }),
+      templates: templatesStore.importMerge(data.templates, { restoreTemplateIds: requestedRestoreSelection.templates }),
       ...socialStore.importSnapshotMerge({
         profiles: data.profiles,
         posts: data.posts,
         comments: data.comments,
         chats: data.chats,
+        groups: data.groups,
+        groupMemberships: data.groupMemberships,
+        messageHides: data.messageHides,
         tombstones: data.tombstones,
-      }, { resurrectFromBackup: true }),
-      mediaItems: mediaStore.importBackupMerge(data.media),
-      telemetryEvents: telemetryStore.importBackupMerge(data.telemetryEvents),
+      }, { restoreSelection: {
+        posts: requestedRestoreSelection.posts,
+        comments: requestedRestoreSelection.comments,
+        chats: requestedRestoreSelection.chats,
+      } }),
+      mediaItems: mediaStore.importBackupMerge(data.media, {
+        activePostIds: socialStore.listPosts().map((post) => post.id),
+        selectedMediaIds: requestedRestoreSelection.media,
+      }),
+      telemetryEvents: telemetryStore.importBackupMerge(data.telemetryEvents, requestedRestoreSelection.telemetryEvents),
+      sqlTelemetryRowsRestored,
+      userAiKeys: userAiKeysRestored,
     };
     const allVoiceSearchHistory = await loadVoiceSearchHistoryMap();
     let voiceSearchHistoryUsersRestored = 0;
@@ -5525,6 +6477,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const allNotes = await loadNotesCache();
     const allTombstones = await loadNotesTombstones();
     const restoredTombstones = sanitizeNoteTombstonesMap(backupNoteTombstones);
+    const selectedNoteKeys = new Set(selectedNotes.map((item) => `${item.userKey}\u0000${item.id}`));
     const backupRevivedIds = new Map<string, Set<string>>();
     for (const [userKey, rawNotes] of Object.entries(backupNotes)) {
       const incoming = sanitizeStoredNotesArray(rawNotes);
@@ -5536,9 +6489,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       for (const note of incoming) {
         const backupDeletion = backupDeletedAt.get(note.id);
         if (backupDeletion !== undefined && Date.parse(note.updatedAt) <= backupDeletion) continue;
-        const revived = backupRevivedIds.get(userKey) || new Set<string>();
-        revived.add(note.id);
-        backupRevivedIds.set(userKey, revived);
+        if (selectedNoteKeys.has(`${userKey}\u0000${note.id}`)) {
+          const revived = backupRevivedIds.get(userKey) || new Set<string>();
+          revived.add(note.id);
+          backupRevivedIds.set(userKey, revived);
+        }
         const existing = byId.get(note.id);
         if (!existing || Date.parse(note.updatedAt) >= Date.parse(existing.updatedAt)) {
           byId.set(note.id, note);
@@ -5584,7 +6539,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       // older file.
       if (!currentConfigured || (Number.isFinite(backupUpdatedAt) && backupUpdatedAt >= Date.parse(current.updatedAt))) {
         whatsAppSettingsStore.update(
-          data.whatsappSettings as Parameters<typeof whatsAppSettingsStore.update>[0]
+          {
+            ...data.whatsappSettings,
+            // AI automation keys from older files were encrypted with the
+            // signing secret and are not imported from a backup.
+            aiApiKeys: current.aiApiKeys,
+            geminiApiKeyEnc: current.geminiApiKeyEnc,
+          } as Parameters<typeof whatsAppSettingsStore.update>[0]
         );
         whatsappSettingsRestored = true;
       }
@@ -5628,6 +6589,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         counts: parsed.envelope.counts,
       },
       counts,
+      explicitRestoreSelections: requestedRestoreSelection.posts.length +
+        requestedRestoreSelection.comments.length + requestedRestoreSelection.chats.length +
+        requestedRestoreSelection.templates.length + requestedRestoreSelection.customerSync.length +
+        requestedRestoreSelection.media.length + requestedRestoreSelection.telemetryEvents.length +
+        selectedWorkspaceReports.length + selectedNotes.length + requestedRestoreSelection.userAiKeys.length,
       durableStorageConfigured: Boolean(socialDurableAdapter),
       persistenceWarning,
     });
@@ -5971,6 +6937,15 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
 
+      const trustedToolSlug = resolveTrustedComposioToolSlug(
+        process.env.COMPOSIO_AI_ENABLED_TOOL_SLUGS,
+        body.toolSlug
+      );
+      if (!trustedToolSlug) {
+        res.status(403).json({ ok: false, error: 'هذه الأداة غير مفعّلة في قائمة السماح على الخادم.' });
+        return;
+      }
+
       const cleanConnectedAccountId =
         typeof body.connectedAccountId === 'string'
           ? sanitizeComposioId(body.connectedAccountId)
@@ -5985,7 +6960,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
 
       const outcome = await composioClient.executeTool({
-        toolSlug: String(body.toolSlug || ''),
+        toolSlug: trustedToolSlug,
         userId: scope.scopedUserId,
         connectedAccountId: cleanConnectedAccountId,
         argumentsPayload: body.arguments,
@@ -6028,6 +7003,23 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(400).json({ ok: false, error: 'يرجى اختيار التطبيق المستهدف.' });
         return;
       }
+      const subject = String(body?.subject || 'ملخص البلاغات الميدانية — BalaghatTracker');
+      const summaryText = String(body?.summaryText || '');
+      const target = String(body?.target || '');
+      const action = resolveComposioReportSyncAction({ toolkitSlug, target, subject, summaryText });
+      if (!action.ok) {
+        res.status(action.statusCode).json({ ok: false, error: action.error });
+        return;
+      }
+
+      const trustedToolSlug = resolveTrustedComposioToolSlug(
+        process.env.COMPOSIO_AI_ENABLED_TOOL_SLUGS,
+        action.toolSlug
+      );
+      if (!trustedToolSlug) {
+        res.status(403).json({ ok: false, error: 'هذه الأداة غير مفعّلة في قائمة السماح على الخادم.' });
+        return;
+      }
 
       const cleanConnectedAccountId =
         typeof body?.connectedAccountId === 'string'
@@ -6042,57 +7034,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         }
       }
 
-      const subject = String(body?.subject || 'ملخص البلاغات الميدانية — BalaghatTracker').slice(0, 200);
-      const summaryText = String(body?.summaryText || '').slice(0, 15000);
-      const target = String(body?.target || '').trim().slice(0, 200);
-
-      let toolSlug = '';
-      let args: Record<string, unknown> = {};
-
-      if (toolkitSlug === 'gmail') {
-        if (!target || !target.includes('@')) {
-          res.status(400).json({ ok: false, error: 'يرجى إدخال البريد الإلكتروني المستلم لإرسال ملخص Gmail.' });
-          return;
-        }
-        toolSlug = 'GMAIL_SEND_EMAIL';
-        args = {
-          recipient_email: target,
-          subject,
-          body: summaryText,
-        };
-      } else if (toolkitSlug === 'slack') {
-        if (!target) {
-          res.status(400).json({ ok: false, error: 'يرجى إدخال معرف أو اسم قناة Slack (مثال: #general).' });
-          return;
-        }
-        toolSlug = 'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL';
-        args = {
-          channel: target,
-          text: `*${subject}*\n\n${summaryText}`,
-        };
-      } else if (toolkitSlug === 'googledrive') {
-        toolSlug = 'GOOGLEDRIVE_CREATE_FILE_FROM_TEXT';
-        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-        args = {
-          file_name: target || `Balaghat_Summary_${stamp}.txt`,
-          text_content: `${subject}\n====================\n${summaryText}`,
-        };
-      } else if (toolkitSlug === 'github') {
-        toolSlug = 'GITHUB_GET_THE_AUTHENTICATED_USER';
-        args = {};
-      } else {
-        res.status(400).json({
-          ok: false,
-          error: 'المزامنة السريعة تدعم حالياً Gmail و Slack و Google Drive و GitHub، أو استخدم التنفيذ المباشر للأدوات.',
-        });
-        return;
-      }
-
       const outcome = await composioClient.executeTool({
-        toolSlug,
+        toolSlug: trustedToolSlug,
         userId: scope.scopedUserId,
         connectedAccountId: cleanConnectedAccountId,
-        argumentsPayload: args,
+        argumentsPayload: action.argumentsPayload,
       });
 
       res.status(outcome.ok ? 200 : outcome.statusCode || 400).json(outcome);
@@ -6164,9 +7110,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         selectedMonth: typeof body.selectedMonth === 'string' ? body.selectedMonth : undefined,
         thresholdMinutes:
           typeof body.thresholdMinutes === 'number' ? body.thresholdMinutes : 15,
-        enabledToolSlugs: Array.isArray(body.enabledToolSlugs)
-          ? body.enabledToolSlugs.map(String)
-          : [],
+        trustedEnabledToolSlugs: resolveTrustedComposioAiToolSlugs(
+          process.env.COMPOSIO_AI_ENABLED_TOOL_SLUGS,
+          Array.isArray(body.enabledToolSlugs) ? body.enabledToolSlugs.map(String) : []
+        ),
         reports: Array.isArray(body.reports)
           ? (body.reports as Array<Record<string, unknown>>)
           : [],
@@ -6192,12 +7139,22 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const body = req.body as {
         imageDataUrl?: unknown;
         hintLocation?: unknown;
+        cloudConsent?: unknown;
       } | undefined;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         res.status(400).json({
           ok: false,
           errorCode: 'INVALID_BODY',
           error: 'بيانات الصورة غير صالحة.',
+        });
+        return;
+      }
+
+      if (!hasCloudOcrConsent(body)) {
+        res.status(428).json({
+          ok: false,
+          errorCode: 'CLOUD_OCR_CONSENT_REQUIRED',
+          error: 'تتطلب القراءة السحابية موافقة منفصلة على إرسال هذه الصورة.',
         });
         return;
       }
@@ -6215,7 +7172,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
 
       const result = await extractFlowmeterReadingFromImageServer({
-        getAiVisionKeys: resolvedAiVisionKeys,
+        getAiVisionKeys: () => actor.isOwner ? resolvedAiVisionKeys() : [],
         imageDataUrl: body.imageDataUrl,
         hintLocation:
           typeof body.hintLocation === 'string' ? body.hintLocation : undefined,
@@ -6234,13 +7191,137 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
+  app.get('/api/user/ai-keys', async (req, res) => {
+    try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const keys = await userAiKeyStore.list(actor.callerKey);
+      res.json({ ok: true, keys: keys.map(toPublicUserAiKey), durable: userAiKeyStore.durable });
+    } catch (err) {
+      console.error('User AI keys load error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, error: 'تعذر تحميل مفاتيحك الشخصية.' });
+    }
+  });
+
+  app.patch('/api/user/ai-keys', async (req, res) => {
+    try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      if (!takeRateLimitSlot(`user-ai-keys:${actor.callerKey}`, 40, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تجاوزت حد تعديل المفاتيح مؤقتًا.' });
+        return;
+      }
+      const operations = ['aiApiKeyAdd', 'aiApiKeyToggle', 'aiApiKeyMove', 'aiApiKeyRemoveId']
+        .filter((key) => Object.prototype.hasOwnProperty.call(actor.body, key));
+      if (operations.length !== 1) {
+        res.status(400).json({ ok: false, error: 'طلب تعديل المفاتيح غير صالح.' });
+        return;
+      }
+      const operation = operations[0];
+      const fail = (statusCode: number, message: string): never => {
+        throw Object.assign(new Error(message), { statusCode });
+      };
+      let entries: Awaited<ReturnType<typeof userAiKeyStore.list>>;
+      try {
+        entries = await userAiKeyStore.update(actor.callerKey, (rawCurrent) => {
+          const current = rawCurrent.map((entry) => entry.ownerName
+            ? entry
+            : { ...entry, ownerName: sanitizeTextField(actor.operatorName, 100) || 'مستخدم' });
+          if (operation === 'aiApiKeyAdd') {
+            const raw = actor.body.aiApiKeyAdd;
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(400, 'بيانات المفتاح غير صالحة.');
+            const item = raw as Record<string, unknown>;
+            const provider = typeof item.provider === 'string' ? item.provider.trim().toLowerCase() : '';
+            const apiKey = typeof item.apiKey === 'string' ? item.apiKey.trim() : '';
+            if (!USER_AI_KEY_PROVIDERS.includes(provider as UserAiKeyProvider)) fail(400, 'مزوّد الذكاء المحدد غير مدعوم.');
+            if (apiKey.length < 10 || apiKey.length > 8192 || /[\u0000-\u001f\u007f]/.test(apiKey)) fail(400, 'مفتاح API غير صالح.');
+            if (current.length >= MAX_USER_AI_KEYS) fail(400, `الحد الأقصى ${MAX_USER_AI_KEYS} مفاتيح.`);
+            return [...current, {
+              id: crypto.randomUUID(),
+              ownerName: sanitizeTextField(actor.operatorName, 100) || 'مستخدم',
+              provider: provider as UserAiKeyProvider,
+              label: typeof item.label === 'string' ? sanitizeTextField(item.label, 120) : '',
+              model: typeof item.model === 'string' ? sanitizeTextField(item.model, 160) : '',
+              enabled: true,
+              addedAt: new Date().toISOString(),
+              last4: apiKey.slice(-4),
+              keyEnc: encryptAutomationSecret(apiKey, serverEnv.dashboardSigningSecret),
+            }];
+          }
+
+          if (operation === 'aiApiKeyToggle') {
+            const raw = actor.body.aiApiKeyToggle;
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(400, 'تغيير حالة المفتاح غير صالح.');
+            const item = raw as Record<string, unknown>;
+            const id = sanitizeTextField(item.id, 100);
+            if (typeof item.enabled !== 'boolean' || !current.some((candidate) => candidate.id === id)) {
+              fail(400, 'المفتاح المطلوب غير موجود أو الحالة غير صالحة.');
+            }
+            return current.map((entry) => entry.id === id ? { ...entry, enabled: item.enabled as boolean } : entry);
+          }
+
+          if (operation === 'aiApiKeyMove') {
+            const raw = actor.body.aiApiKeyMove;
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(400, 'تغيير ترتيب المفاتيح غير صالح.');
+            const item = raw as Record<string, unknown>;
+            const id = sanitizeTextField(item.id, 100);
+            const direction = Number(item.dir);
+            const index = current.findIndex((candidate) => candidate.id === id);
+            if (index < 0 || ![-1, 1].includes(direction)) fail(400, 'المفتاح المطلوب أو اتجاه النقل غير صالح.');
+            const next = [...current];
+            const target = index + direction;
+            if (target >= 0 && target < next.length) [next[index], next[target]] = [next[target], next[index]];
+            return next;
+          }
+
+          const id = sanitizeTextField(actor.body.aiApiKeyRemoveId, 100);
+          if (!current.some((candidate) => candidate.id === id)) fail(404, 'المفتاح المطلوب غير موجود.');
+          return current.filter((entry) => entry.id !== id);
+        });
+      } catch (error) {
+        const status = Number((error as { statusCode?: unknown })?.statusCode);
+        if (status >= 400 && status < 500) {
+          res.status(status).json({ ok: false, error: error instanceof Error ? error.message : 'طلب تعديل المفاتيح غير صالح.' });
+          return;
+        }
+        throw error;
+      }
+      res.json({ ok: true, keys: entries.map(toPublicUserAiKey), durable: userAiKeyStore.durable });
+    } catch (err) {
+      console.error('User AI keys save error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, error: 'تعذر حفظ المفاتيح الآن.' });
+    }
+  });
+
+  app.get('/api/dashboard/user-ai-keys', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    try {
+      const keys = await userAiKeyStore.listOwnerMetadata();
+      // Key ownership metadata only. API key values, ciphertext and account
+      // identifiers are intentionally not included; pooled consumption stays
+      // disabled until its global cap and time window are specified.
+      res.json({ ok: true, keys, durable: userAiKeyStore.durable, sharedUseEnabled: false });
+    } catch (error) {
+      console.error('Owner user AI-key metadata load failed:', error instanceof Error ? error.message : 'unknown error');
+      res.status(503).json({ ok: false, error: 'تعذر تحميل البيانات الوصفية لمفاتيح المستخدمين.' });
+    }
+  });
+
   app.post('/api/meter/extract-number', async (req, res) => {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
-      const body = req.body as { imageDataUrl?: unknown } | undefined;
+      const body = req.body as { imageDataUrl?: unknown; cloudConsent?: unknown } | undefined;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         res.status(400).json({ ok: false, errorCode: 'INVALID_BODY', error: 'بيانات الصورة غير صالحة.' });
+        return;
+      }
+      if (!hasCloudOcrConsent(body)) {
+        res.status(428).json({
+          ok: false,
+          errorCode: 'CLOUD_OCR_CONSENT_REQUIRED',
+          error: 'تتطلب القراءة السحابية موافقة منفصلة على إرسال هذه الصورة.',
+        });
         return;
       }
       if (
@@ -6250,18 +7331,21 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(429).json({
           ok: false,
           errorCode: 'RATE_LIMITED',
-          error: 'تم تجاوز الحد المؤقت للقراءة الذكية — القراءة المحلية تعمل، وحاول بعد قليل.',
+          error: 'تم تجاوز الحد المؤقت لاستخراج رقم العداد وGPS — جرّب لاحقًا.',
         });
         return;
       }
       const result = await extractMeterFromImageServer({
-        getAiVisionKeys: resolvedAiVisionKeys,
+        getAiVisionKeys: async () => [
+          ...await resolvedUserAiVisionKeys(actor.callerKey),
+          ...(actor.isOwner ? resolvedAiVisionKeys() : []),
+        ],
         imageDataUrl: body.imageDataUrl,
       });
       res.status(result.statusCode || 200).json(result);
     } catch (err) {
       console.error('Meter vision extract error:', err instanceof Error ? err.message : 'unknown error');
-      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذرت القراءة الذكية حالياً — القراءة المحلية تعمل.' });
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر استخراج رقم العداد وGPS ذكيًا — جرّب القراءة المحلية.' });
     }
   });
 
@@ -6282,7 +7366,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
       const result = await createTemplateWithAiServer({
-        getAiVisionKeys: resolvedAiVisionKeys,
+        getAiVisionKeys: () => actor.isOwner ? resolvedAiVisionKeys() : [],
         description: body.description,
         headers: body.headers,
         fileName: body.fileName,
@@ -6307,7 +7391,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(429).json({ ok: false, errorCode: 'RATE_LIMITED', error: 'تم تجاوز الحد المؤقت لمطابقة الأعمدة بالذكاء — حاول بعد قليل.' });
         return;
       }
-      const result = await aiMapColumns({ headers: body.headers, samples: body.samples, getAiVisionKeys: resolvedAiVisionKeys });
+      const result = await aiMapColumns({ headers: body.headers, samples: body.samples, getAiVisionKeys: () => actor.isOwner ? resolvedAiVisionKeys() : [] });
       res.status(result.statusCode || 200).json(result);
     } catch (err) {
       console.error('AI map columns error:', err instanceof Error ? err.message : 'unknown error');
@@ -6328,7 +7412,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(429).json({ ok: false, errorCode: 'RATE_LIMITED', error: 'تم تجاوز الحد المؤقت للملخصات بالذكاء — حاول بعد قليل.' });
         return;
       }
-      const result = await aiSummarize({ title: body.title, stats: body.stats, getAiVisionKeys: resolvedAiVisionKeys });
+      const result = await aiSummarize({ title: body.title, stats: body.stats, getAiVisionKeys: () => actor.isOwner ? resolvedAiVisionKeys() : [] });
       res.status(result.statusCode || 200).json(result);
     } catch (err) {
       console.error('AI summarize error:', err instanceof Error ? err.message : 'unknown error');

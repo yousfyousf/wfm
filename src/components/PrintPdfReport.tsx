@@ -245,7 +245,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
         </div>
         {pdfConfig.showExportDate && (
           <div className="text-end text-[11px] text-slate-500 font-mono-num shrink-0">
-            {new Date(cardsSummary.generatedAtIso).toLocaleDateString('en-GB')}
+            {new Date(cardsSummary.generatedAtIso).toLocaleDateString(isEn ? 'en-US' : 'ar-EG', { calendar: 'gregory' })}
           </div>
         )}
       </div>
@@ -321,10 +321,10 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
             className="rounded-lg border border-indigo-200 bg-indigo-50/75 px-3 py-2"
           >
             <div className="text-[10px] text-indigo-800 font-semibold">
-              {isEn ? 'TOTAL Quantity' : 'TOTAL إجمالي الكمية'}
+              {isEn ? 'Total quantity' : 'إجمالي الكمية'}
             </div>
             <div className="text-base font-bold font-mono-num text-indigo-950">
-              {flowmeterCarryResult.totalQuantity.toLocaleString('en-US')}
+              {flowmeterCarryResult.totalQuantity.toLocaleString(isEn ? 'en-US' : 'ar-EG')}
             </div>
           </div>
         )}
@@ -446,13 +446,13 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
               <div className="text-[11px] space-y-0.5">
                 {!isFlowmeterActive && (
                   <div className="font-bold text-white">
-                    {card.contractor} <span className="text-slate-500">·</span>{' '}
-                    <span className="font-semibold text-slate-300">{card.reportType}</span>
+                    <span dir="auto">{card.contractor}</span> <span className="text-slate-500">·</span>{' '}
+                    <span dir="auto" className="font-semibold text-slate-300">{card.reportType}</span>
                   </div>
                 )}
                 <div className="text-slate-400">
                   {isFlowmeterActive ? (isEn ? 'Area: ' : 'المنطقة: ') : isEn ? 'Location: ' : 'الموقع: '}
-                  <span className="font-medium text-slate-200">{card.location}</span>
+                  <span dir="auto" className="font-medium text-slate-200">{card.location}</span>
                 </div>
               </div>
 
@@ -461,7 +461,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                   <div>
                     <span className="text-slate-400">{isEn ? 'Reading: ' : 'القراءة: '}</span>
                     <strong className="font-mono-num text-white">
-                      {fmRow.effectiveReading !== null ? fmRow.effectiveReading.toLocaleString('en-US') : '—'}
+                      {fmRow.effectiveReading !== null ? fmRow.effectiveReading.toLocaleString(isEn ? 'en-US' : 'ar-EG') : '—'}
                     </strong>
                     {fmRow.isCarriedForward && (
                       <span className="ms-1 rounded bg-amber-950 px-1.5 py-0.5 text-[9px] font-bold text-amber-300 border border-amber-800">
@@ -472,7 +472,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                   <div>
                     <span className="text-slate-400">{isEn ? 'Daily Qty: ' : 'الكمية اليومية: '}</span>
                     <strong className="font-mono-num text-sky-300">
-                      {fmRow.dailyQuantity.toLocaleString('en-US')}
+                      {fmRow.dailyQuantity.toLocaleString(isEn ? 'en-US' : 'ar-EG')}
                     </strong>
                   </div>
                 </div>
@@ -597,7 +597,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                     </div>
                   </div>
                   <div className="pt-1 border-t border-slate-800/80 space-y-1 text-[10px]">
-                    <div className="font-semibold text-slate-400">{isEn ? 'Embedded Audit Trail:' : 'سجل التدقيق (Audit Trail):'}</div>
+                    <div className="font-semibold text-slate-400">{isEn ? 'Embedded audit trail:' : 'سجل التدقيق المدمج:'}</div>
                     <div className="text-slate-300 ps-2 space-y-0.5 border-s border-sky-500/40">
                       <div>• {isEn ? 'Record registered & validated in local storage' : 'تم تسجيل السجل والتحقق منه محلياً'}</div>
                       <div>• {isEn ? 'Cloud sync queue: synchronized successfully' : 'طابور المزامنة السحابية: تمت المزامنة بنجاح'}</div>
@@ -666,7 +666,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
         </div>
         {pdfConfig.showExportDate && (
           <div className="text-end text-[11px] text-slate-500 font-mono-num shrink-0">
-            {new Date().toLocaleDateString('en-GB')}
+            {new Date().toLocaleDateString(isEn ? 'en-US' : 'ar-EG', { calendar: 'gregory' })}
           </div>
         )}
       </div>
@@ -894,7 +894,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                 })}
                 {flowmeterCarryResult && (
                   <td className="border border-slate-300 px-1.5 py-1.5 font-mono-num font-bold text-indigo-900 bg-indigo-50/40">
-                    {fmRow ? fmRow.dailyQuantity.toLocaleString('en-US') : '0'}
+                    {fmRow ? fmRow.dailyQuantity.toLocaleString(isEn ? 'en-US' : 'ar-EG') : '0'}
                     {fmRow?.isCarriedForward ? (isEn ? ' (CF)' : ' (مرحل)') : ''}
                   </td>
                 )}
@@ -909,7 +909,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                 TOTAL ({isEn ? 'Sum of daily recorded quantities' : 'مجموع الكميات اليومية المسجلة'})
               </td>
               <td className="border border-slate-300 px-2 py-2 font-mono-num">
-                {flowmeterCarryResult.totalQuantity.toLocaleString('en-US')}
+                {flowmeterCarryResult.totalQuantity.toLocaleString(isEn ? 'en-US' : 'ar-EG')}
               </td>
             </tr>
           </tfoot>
@@ -929,7 +929,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
         >
           <span>{pdfConfig.footerText}</span>
           {pdfConfig.showExportDate && (
-            <span className="font-mono-num">{new Date().toLocaleDateString('en-GB')}</span>
+            <span className="font-mono-num">{new Date().toLocaleDateString(isEn ? 'en-US' : 'ar-EG', { calendar: 'gregory' })}</span>
           )}
         </div>
       )}
@@ -971,7 +971,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
             <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
               {isEn
                 ? 'Click "Print / Save as PDF" and select Save as PDF to export the report cleanly.'
-                : 'اضغط على "طباعة / حفظ كـ PDF" واختر Save as PDF لحفظ التقرير بالاتجاه العربي'}
+                : 'اضغط على «طباعة / حفظ كـ PDF» ثم اختر حفظ بصيغة PDF للحفاظ على اتجاه التقرير'}
             </p>
           </div>
 

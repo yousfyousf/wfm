@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_APPEARANCE,
+  applyAppearanceToDocument,
   buildFaviconSvgDataUrl,
   normalizeAppearance,
   sanitizeHexColor,
@@ -31,6 +32,8 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
     accentColor: '#10b981',
     brandIcon: 'shield',
     glassIntensity: 'vivid',
+    fontScale: 100,
+    uiDensity: 'standard',
     lowSpecMode: false,
     lowSpecModeSource: 'auto',
     cursorStyle: 'system',
@@ -42,21 +45,25 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
     statCardPalette: 'emerald',
   });
   assert.equal(withStatPalette.statCardPalette, 'emerald');
+  assert.equal(normalizeAppearance({ fontScale: 110 }).fontScale, 110);
+  assert.equal(normalizeAppearance({ uiDensity: 'compact' }).uiDensity, 'compact');
+  assert.equal(normalizeAppearance({ fontScale: 125 as never }).fontScale, 100);
+  assert.equal(normalizeAppearance({ uiDensity: 'ultra' as never }).uiDensity, 'standard');
   assert.equal(
     normalizeAppearance({ statCardPalette: 'unknown-palette' as never }).statCardPalette,
     'default'
   );
 
-  const manualDisabledCursor = normalizeAppearance({
+  const legacyCustomCursor = normalizeAppearance({
     lowSpecMode: true,
     lowSpecModeSource: 'manual',
     cursorStyle: 'wameed-mini',
-    cursorEnabled: false,
+    cursorEnabled: true,
   });
-  assert.equal(manualDisabledCursor.lowSpecMode, true);
-  assert.equal(manualDisabledCursor.lowSpecModeSource, 'manual');
-  assert.equal(manualDisabledCursor.cursorStyle, 'wameed-mini');
-  assert.equal(manualDisabledCursor.cursorEnabled, false);
+  assert.equal(legacyCustomCursor.lowSpecMode, true);
+  assert.equal(legacyCustomCursor.lowSpecModeSource, 'manual');
+  assert.equal(legacyCustomCursor.cursorStyle, 'system');
+  assert.equal(legacyCustomCursor.cursorEnabled, false);
 
   const systemCursorDefaultsOff = normalizeAppearance({
     cursorStyle: 'system',
@@ -83,6 +90,32 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
   assert.equal(DEFAULT_APPEARANCE.cursorStyle, 'system');
   assert.equal(DEFAULT_APPEARANCE.cursorEnabled, false);
   assert.equal(DEFAULT_APPEARANCE.statCardPalette, 'default');
+});
+
+test('applyAppearanceToDocument always applies the native system cursor', () => {
+  const previousDocument = (globalThis as { document?: unknown }).document;
+  const dataset: Record<string, string> = {};
+  const documentStub = {
+    documentElement: {
+      dataset,
+      classList: { add() {}, remove() {} },
+      style: { setProperty() {} },
+    },
+    getElementById: () => null,
+    querySelector: () => null,
+  };
+  (globalThis as { document?: unknown }).document = documentStub;
+  try {
+    applyAppearanceToDocument({
+      ...DEFAULT_APPEARANCE,
+      cursorStyle: 'wameed-mini',
+      cursorEnabled: true,
+    });
+    assert.equal(dataset.cursorStyle, 'system');
+    assert.equal(dataset.cursorEnabled, 'false');
+  } finally {
+    (globalThis as { document?: unknown }).document = previousDocument;
+  }
 });
 
 test('buildFaviconSvgDataUrl generates encoded official Blue Shield SVG data URI', () => {

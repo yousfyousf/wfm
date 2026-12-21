@@ -190,13 +190,23 @@ export function mergeMeterRegistry(
   /** Same photo found under two different meter numbers. */
   duplicatePhotos: Array<{ photoHash: string; meters: string[] }>;
 } {
-  const seen = new Set(state.entries.map((e) => e.meterNumber));
   const entries = [...state.entries];
+  const indexByMeter = new Map(entries.map((entry, index) => [entry.meterNumber, index]));
   let added = 0;
   let duplicates = 0;
   for (const entry of incoming) {
-    if (!entry.meterNumber || seen.has(entry.meterNumber)) { duplicates += 1; continue; }
-    seen.add(entry.meterNumber);
+    if (!entry.meterNumber) { duplicates += 1; continue; }
+    const existingIndex = indexByMeter.get(entry.meterNumber);
+    if (existingIndex !== undefined) {
+      duplicates += 1;
+      // A re-upload or a second verified photo may add GPS to a legacy
+      // registry row. Never replace coordinates already recorded.
+      if (!entries[existingIndex].gps && entry.gps) {
+        entries[existingIndex] = { ...entries[existingIndex], gps: entry.gps };
+      }
+      continue;
+    }
+    indexByMeter.set(entry.meterNumber, entries.length);
     entries.push(entry);
     added += 1;
   }
@@ -323,19 +333,11 @@ export interface BulkPhotoDecision {
 }
 
 /**
- * Both methods together (Youssef 2026-12-18, revised same night:
- * he was being asked about EVERY photo). Auto-approve when two
- * sources agree or one source is high-confidence; ask only on real
- * ambiguity:
- *  - barcode/OCR/file-name agreement (incl. OCR rival candidates
- *    containing the file-name number) = auto.
- *  - an exact 8-digit file name alone = auto (his batches are named
- *    by meter number; asking per photo was the complaint).
- *  - OCR differing from the file name by ONE digit = OCR digit
- *    error, file name wins auto.
- *  - barcode disagreeing with everything, or OCR vs file name
- *    differing by 2+ digits = real ambiguity, he chooses.
- *  - nothing read and no numeric name = manual typing.
+ * Conservative photo decision: auto-register only if every distinct
+ * available source agrees. A filename alone is merely a suggestion,
+ * and one OCR/barcode result alone needs user confirmation. Conflicts,
+ * including a one-digit mismatch or rival OCR candidates, are never
+ * resolved by guessing.
  */
 export function classifyBulkPhoto(
   barcodeText: string | null | undefined,
@@ -352,71 +354,23 @@ export function classifyBulkPhoto(
     raw8(ocrText) && { value: raw8(ocrText), source: 'ocr' as const },
     meterNumberFromFileName(fileName) && { value: meterNumberFromFileName(fileName), source: 'filename' as const },
   ].filter(Boolean) as Array<{ value: string; source: MeterNumberSource }>;
-  const valid = readings.filter((r) => isValidMeterNumber(r.value));
-  if (!valid.length) {
-    const cands = (ocrCandidates ?? []).map((c) => String(c).replace(/\D/g, '')).filter((c) => isValidMeterNumber(c));
-    if (cands.length === 1) return { action: 'auto', options: [{ value: cands[0], source: 'ocr' }] };
-    return { action: 'manual', options: [...new Set(cands)].map((value) => ({ value, source: 'ocr' as const })) };
-  }
+  const candidateValues = [...new Set((ocrCandidates ?? [])
+    .map((candidate) => String(candidate).replace(/\D/g, ''))
+    .filter((candidate) => isValidMeterNumber(candidate)))];
+  for (const value of candidateValues) readings.push({ value, source: 'ocr' });
+  const valid = readings.filter((reading) => isValidMeterNumber(reading.value));
+  if (!valid.length) return { action: 'manual', options: [] };
   readings.splice(0, readings.length, ...valid);
   const distinct = [...new Map(readings.map((r) => [r.value, r])).values()];
-  if (distinct.length === 1) return { action: 'auto', options: distinct };
+  const options = [...new Map(readings.map((reading) => [`${reading.value}:${reading.source}`, reading])).values()];
+  if (distinct.length > 1) return { action: 'choose', options };
 
-  const bySource = (src: MeterNumberSource) => readings.find((r) => r.source === src)?.value;
-  const barcode = bySource('barcode');
-  const ocr = bySource('ocr');
-  const fromName = bySource('filename');
-  const candidates = (ocrCandidates ?? []).map((c) => normalizeMeterNumber(c)).filter(Boolean);
+  const onlyValue = distinct[0].value;
+  const agreeingSources = new Set(readings.filter((reading) => reading.value === onlyValue).map((reading) => reading.source));
+  if (agreeingSources.size >= 2) return { action: 'auto', options: [distinct[0]] };
 
-  // Two sources agree (a third differing is the odd one out).
-  for (const value of distinct.map((d) => d.value)) {
-    const supporters = readings.filter((r) => r.value === value);
-    if (supporters.length >= 2) {
-      return { action: 'auto', options: [supporters[0], ...distinct.filter((d) => d.value !== value)] };
-    }
-  }
-  // OCR rivals contain the file-name number: reading + name agree.
-  if (fromName && candidates.includes(fromName)) {
-    return { action: 'auto', options: [{ value: fromName, source: 'filename' }, ...distinct.filter((d) => d.value !== fromName)] };
-  }
-  const digitDiff = (a: string, b: string): number => {
-    if (a.length !== b.length) return Infinity;
-    let d = 0;
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++;
-    return d;
-  };
-  // Barcode disagreeing with filename (no 2-source agreement): flag and ask user to pick.
-  if (fromName && barcode && barcode !== fromName) {
-    return {
-      action: 'choose',
-      options: [
-        { value: barcode, source: 'barcode' },
-        { value: fromName, source: 'filename' },
-        ...distinct.filter((d) => d.value !== barcode && d.value !== fromName),
-      ],
-    };
-  }
-  // OCR differing from filename by 2+ digits: flag and ask user to pick.
-  if (fromName && ocr && ocr !== fromName && digitDiff(ocr, fromName) >= 2) {
-    return {
-      action: 'choose',
-      options: [
-        { value: fromName, source: 'filename' },
-        { value: ocr, source: 'ocr' },
-        ...distinct.filter((d) => d.value !== fromName && d.value !== ocr),
-      ],
-    };
-  }
-  // Exact 8-digit file name alone or OCR differing by only 1 digit: filename wins.
-  if (fromName) {
-    return { action: 'auto', options: [{ value: fromName, source: 'filename' }, ...distinct.filter((d) => d.value !== fromName)] };
-  }
-  // Single OCR candidate rival with no other source: that is the
-  // only reading there is — register it instead of asking.
-  if (!barcode && !ocr && candidates.length === 1 && isValidMeterNumber(candidates[0])) {
-    return { action: 'auto', options: [{ value: candidates[0], source: 'ocr' }] };
-  }
-  return { action: 'choose', options: distinct };
+  if (agreeingSources.has('filename')) return { action: 'confirm-filename', options: [distinct[0]] };
+  return { action: 'manual', options: [distinct[0]] };
 }
 
 /** dHash (9x8 grayscale -> 64-bit hex): survives recompression and

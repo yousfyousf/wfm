@@ -8,6 +8,7 @@ import {
   flowmeterSharedMeterGroups,
   setFlowmeterRegionsMeter,
   normalizeFlowmeterRegions,
+  resolveAutomaticBeforeReading,
   resolveFlowmeterRegions,
   canDeleteBoard,
   canHideReportsBoard,
@@ -339,6 +340,55 @@ test('shared meter: before comes from last after on the same meter (Arinbah exam
     findSharedMeterLastReading(data, FLOWMETER_MONTHLY_REGIONS, 'ارينبه المرتفعة', '2026-12-13'),
     { region: 'العوشزيه المنخفضة', date: '2026-12-12', after: 420 }
   );
+});
+
+test('shared meter chain follows reading date, not the time an old record was edited', () => {
+  const group = FLOWMETER_MONTHLY_REGIONS.find((r) => r.name === 'ارينبه المنخفضة')?.meterGroup;
+  assert.ok(group);
+  const regions = FLOWMETER_MONTHLY_REGIONS.map((region) =>
+    ['ارينبه المنخفضة', 'ارينبه المرتفعة'].includes(region.name)
+      ? { ...region, meter: 'shared' as const, meterGroup: group }
+      : region,
+  );
+  const data = {
+    '2026-05': {
+      'ارينبه المرتفعة': { '2026-05-10': { before: 100, after: 150, updatedAt: 9999 } },
+      // Added later by date, but its updatedAt is earlier; date remains authoritative.
+      'ارينبه المنخفضة': { '2026-05-15': { before: 150, after: 210, updatedAt: 1000 } },
+      // Future readings are excluded for a new 15 May entry.
+      'العوشزيه المنخفضة': { '2026-05-20': { before: 210, after: 300, updatedAt: 20000 } },
+    },
+  };
+  assert.deepEqual(
+    findSharedMeterLastReading(data, regions, 'ارينبه المنخفضة', '2026-05-15'),
+    { region: 'ارينبه المرتفعة', date: '2026-05-10', after: 150 },
+  );
+});
+
+test('shared meter does not guess between different readings on the same latest date', () => {
+  const group = FLOWMETER_MONTHLY_REGIONS.find((r) => r.name === 'ارينبه المنخفضة')?.meterGroup;
+  assert.ok(group);
+  const regions = FLOWMETER_MONTHLY_REGIONS.map((region) =>
+    ['ارينبه المنخفضة', 'ارينبه المرتفعة', 'العوشزيه المنخفضة'].includes(region.name)
+      ? { ...region, meter: 'shared' as const, meterGroup: group }
+      : region,
+  );
+  const data = {
+    '2026-05': {
+      'ارينبه المرتفعة': { '2026-05-10': { before: 100, after: 150, updatedAt: 9999 } },
+      'العوشزيه المنخفضة': { '2026-05-10': { before: 150, after: 160, updatedAt: 1000 } },
+    },
+  };
+  assert.equal(findSharedMeterLastReading(data, regions, 'ارينبه المنخفضة', '2026-05-15'), null);
+});
+
+test('automatic before follows selected meter without carrying stale values or overwriting manual edits', () => {
+  assert.equal(resolveAutomaticBeforeReading('', null, 500, false), '500');
+  assert.equal(resolveAutomaticBeforeReading('500', '500', 725, false), '725');
+  assert.equal(resolveAutomaticBeforeReading('500', '500', null, false), '');
+  assert.equal(resolveAutomaticBeforeReading('600', '500', null, false), '600');
+  assert.equal(resolveAutomaticBeforeReading('500', '500', 725, true), '500');
+  assert.equal(resolveAutomaticBeforeReading('500', '500', null, true), '500');
 });
 
 test('link places to a shared meter / own / none, and add with meter state', () => {

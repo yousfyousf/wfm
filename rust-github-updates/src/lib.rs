@@ -19,6 +19,7 @@ use serde_json::Value;
 
 pub const PINNED_GITHUB_REPO: &str = "yousfyousf/wfm";
 const DEFAULT_GITHUB_REPO: &str = PINNED_GITHUB_REPO;
+#[cfg(feature = "http")]
 const REQUEST_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_CURRENT_VERSION: &str = "2.0.26";
 
@@ -216,8 +217,13 @@ pub fn is_trusted_github_download_url(raw_url: Option<&str>, pinned_repo: &str) 
     }
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"^https://([^/]+)(/.*)?$").unwrap());
-    let caps = re.captures(raw).unwrap();
-    let host = caps.get(1).unwrap().as_str().to_lowercase();
+    let Some(caps) = re.captures(raw) else {
+        return false;
+    };
+    let Some(host_capture) = caps.get(1) else {
+        return false;
+    };
+    let host = host_capture.as_str().to_lowercase();
     let path = caps.get(2).map(|m| m.as_str()).unwrap_or("").to_lowercase();
 
     if host == "github.com" {
@@ -227,6 +233,187 @@ pub fn is_trusted_github_download_url(raw_url: Option<&str>, pinned_repo: &str) 
         host.as_str(),
         "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
     )
+}
+
+fn find_preview_asset<'a>(
+    assets: &'a [Value],
+    extension: &str,
+    require_setup: bool,
+    repo: &str,
+) -> Option<&'a Value> {
+    let suffix = format!(".{extension}");
+    assets.iter().find(|asset| {
+        let name = asset
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let has_valid_size = asset
+            .get("size")
+            .and_then(Value::as_f64)
+            .is_some_and(|size| size.is_finite() && size > 0.0);
+        name.ends_with(&suffix)
+            && (!require_setup || name.contains("setup"))
+            && has_valid_size
+            && is_trusted_github_download_url(
+                asset.get("browser_download_url").and_then(Value::as_str),
+                repo,
+            )
+    })
+}
+
+fn days_from_civil_date(year: i64, month: i64, day: i64) -> i64 {
+    let adjusted_year = year - if month <= 2 { 1 } else { 0 };
+    let era = adjusted_year.div_euclid(400);
+    let year_of_era = adjusted_year - era * 400;
+    let adjusted_month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn parse_release_timestamp_nanos(value: &str) -> Option<i128> {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:?\d{2})?)?$",
+        )
+        .unwrap()
+    });
+    let captures = re.captures(value.trim())?;
+    let number = |index: usize| {
+        captures
+            .get(index)
+            .and_then(|capture| capture.as_str().parse::<i64>().ok())
+    };
+    let year = number(1)?;
+    let month = number(2)?;
+    let day = number(3)?;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day < 1 || day > days_in_month {
+        return None;
+    }
+
+    let has_time = captures.get(4).is_some();
+    let hour = if has_time { number(4)? } else { 0 };
+    let minute = if has_time { number(5)? } else { 0 };
+    let second = if has_time { number(6)? } else { 0 };
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+
+    let timezone = captures
+        .get(8)
+        .map(|capture| capture.as_str())
+        .unwrap_or("");
+    let offset_seconds = if timezone.is_empty() || timezone.eq_ignore_ascii_case("z") {
+        0
+    } else {
+        let sign = if timezone.starts_with('+') { 1 } else { -1 };
+        let digits = timezone[1..].replace(':', "");
+        if digits.len() != 4 {
+            return None;
+        }
+        let offset_hour = digits[..2].parse::<i64>().ok()?;
+        let offset_minute = digits[2..].parse::<i64>().ok()?;
+        if offset_hour > 23 || offset_minute > 59 {
+            return None;
+        }
+        sign * (offset_hour * 3_600 + offset_minute * 60)
+    };
+
+    let fraction = captures
+        .get(7)
+        .map(|capture| capture.as_str())
+        .unwrap_or("");
+    let mut fractional_nanos = 0_i128;
+    for (index, digit) in fraction.chars().take(9).enumerate() {
+        fractional_nanos += (digit.to_digit(10)? as i128) * 10_i128.pow(8 - index as u32);
+    }
+
+    let seconds = (days_from_civil_date(year, month, day) as i128) * 86_400
+        + (hour * 3_600 + minute * 60 + second - offset_seconds) as i128;
+    Some(seconds * 1_000_000_000 + fractional_nanos)
+}
+
+fn preview_release_version_and_timestamp(release: &Value, repo: &str) -> Option<(String, i128)> {
+    if release.get("prerelease").and_then(Value::as_bool) != Some(true)
+        || release.get("draft").and_then(Value::as_bool) != Some(false)
+    {
+        return None;
+    }
+
+    let tag = release
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let name = release.get("name").and_then(Value::as_str).unwrap_or("");
+    let version = extract_semver_from_text(Some(tag));
+    let version = if version.is_empty() {
+        extract_semver_from_text(Some(name))
+    } else {
+        version
+    };
+    if version.is_empty() {
+        return None;
+    }
+
+    let published_at = release.get("published_at").and_then(Value::as_str)?;
+    let published_nanos = parse_release_timestamp_nanos(published_at)?;
+    let assets = release.get("assets").and_then(Value::as_array)?;
+    if find_preview_asset(assets, "exe", true, repo).is_none()
+        || find_preview_asset(assets, "apk", false, repo).is_none()
+    {
+        return None;
+    }
+
+    let mut newest_nanos = published_nanos;
+    if let Some(updated_at) = release.get("updated_at").and_then(Value::as_str) {
+        if let Some(timestamp) = parse_release_timestamp_nanos(updated_at) {
+            newest_nanos = newest_nanos.max(timestamp);
+        }
+    }
+    for asset in assets {
+        for field in ["updated_at", "created_at"] {
+            if let Some(timestamp) = asset
+                .get(field)
+                .and_then(Value::as_str)
+                .and_then(parse_release_timestamp_nanos)
+            {
+                newest_nanos = newest_nanos.max(timestamp);
+            }
+        }
+    }
+    Some((version, newest_nanos))
+}
+
+fn select_latest_complete_preview_release(releases: &[Value], repo: &str) -> Option<Value> {
+    let mut best: Option<(String, i128, usize, Value)> = None;
+    for (index, release) in releases.iter().enumerate() {
+        let Some((version, timestamp)) = preview_release_version_and_timestamp(release, repo)
+        else {
+            continue;
+        };
+        let should_replace =
+            best.as_ref()
+                .map_or(true, |(best_version, best_timestamp, best_index, _)| {
+                    let version_order = compare_semver_strings(best_version, &version);
+                    version_order > 0
+                        || (version_order == 0
+                            && (timestamp > *best_timestamp
+                                || (timestamp == *best_timestamp && index < *best_index)))
+                });
+        if should_replace {
+            best = Some((version, timestamp, index, release.clone()));
+        }
+    }
+    best.map(|(_, _, _, release)| release)
 }
 
 // ---------------------------------------------------------------------------
@@ -420,8 +607,8 @@ impl GitHubUpdatesClient {
             }
         };
 
-        // 1) GitHub releases. Preview releases are selected only from the
-        // published prerelease list; stable remains on its existing path.
+        // 1) GitHub releases. Preview candidates must match the TypeScript
+        // completeness, trust, version, and publish-time checks; stable stays unchanged.
         let mut release_data: Option<Value> = None;
         let mut last_status: u16;
         if is_preview {
@@ -436,24 +623,14 @@ impl GitHubUpdatesClient {
                     .data
                     .as_ref()
                     .and_then(|data| data.as_array())
-                    .and_then(|releases| {
-                        releases.iter().find(|release| {
-                            release.get("prerelease").and_then(Value::as_bool) == Some(true)
-                                && release.get("draft").and_then(Value::as_bool) != Some(true)
-                                && release
-                                    .get("published_at")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|date| !date.trim().is_empty())
-                        })
-                    })
-                    .cloned();
+                    .and_then(|releases| select_latest_complete_preview_release(releases, &repo));
             }
             if release_data.is_none() {
                 let (status, title, notes) = if list_res.is_ok() {
                     (
                         UpdateStatus::NoPreview,
                         "لا يوجد إصدار معاينة منشور حالياً".to_string(),
-                        "لم يتم العثور على إصدار منشور بعلامة prerelease=true. لن يتم استخدام إصدار stable بديلاً.".to_string(),
+                        "لم يتم العثور على إصدار معاينة منشور كامل بأصول EXE وAPK غير فارغة وروابط HTTPS موثوقة. لن يتم استخدام إصدار stable بديلاً.".to_string(),
                     )
                 } else if matches!(last_status, 403 | 429) {
                     (
@@ -834,9 +1011,16 @@ impl GitHubUpdatesClient {
                 let n = asset_name(a);
                 n.contains("setup") && n.ends_with(".exe")
             });
-            let any_exe =
-                setup_exe.or_else(|| assets.iter().find(|a| asset_name(a).ends_with(".exe")));
-            let apk_asset = assets.iter().find(|a| asset_name(a).ends_with(".apk"));
+            let any_exe = if is_preview {
+                find_preview_asset(assets, "exe", true, &repo)
+            } else {
+                setup_exe.or_else(|| assets.iter().find(|a| asset_name(a).ends_with(".exe")))
+            };
+            let apk_asset = if is_preview {
+                find_preview_asset(assets, "apk", false, &repo)
+            } else {
+                assets.iter().find(|a| asset_name(a).ends_with(".apk"))
+            };
 
             if let Some(exe) = any_exe {
                 if is_trusted_github_download_url(

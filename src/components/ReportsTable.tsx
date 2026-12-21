@@ -1100,7 +1100,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
 
   const handleBulkCsvExport = () => {
     if (selectedRecords.length === 0) return;
-    const blob = createSelectedReportsCsvBlob(selectedRecords, customColumns);
+    const blob = createSelectedReportsCsvBlob(selectedRecords, customColumns, isEn);
     const filename = `${tplLabels.csvFilenameBase}_${new Date().toISOString().slice(0, 10)}.csv`;
     triggerDownloadFromBlob(blob, filename);
     onNotify?.(
@@ -1235,7 +1235,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                   className="inline-flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-500/15 px-3 py-1.5 min-h-[36px] text-xs font-bold text-sky-900 dark:text-sky-100"
                 >
                   <Droplets className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-                  <span>TOTAL:</span>
+                  <span>{isEn ? 'Total:' : 'الإجمالي:'}</span>
                   <span className="font-mono-num text-sm">{flowmeterCarryResult.totalQuantity}</span>
                   {flowmeterCarryResult.negativeWarningsCount > 0 && (
                     <span className="rounded bg-rose-600 text-white px-1.5 py-0.5 text-[10px]">

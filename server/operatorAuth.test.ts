@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,6 +109,34 @@ test('wrong password, name or phone are all rejected identically (null)', () => 
   );
   // A failed attempt binds nothing.
   assert.equal(store.getByDeviceId('dev_b'), null);
+});
+
+test('empty password and missing account both run one scrypt verification', () => {
+  const { store } = registerAndApprove();
+  // Warm the lazy dummy hash before measuring only the verification operation.
+  store.verifyCredentials({ operatorName: 'غير موجود', operatorPhone: '0559999999', password: PASSWORD });
+  const mutableCrypto = crypto as any;
+  const original = mutableCrypto.scryptSync;
+  let calls = 0;
+  mutableCrypto.scryptSync = (...args: any[]) => {
+    calls += 1;
+    return original(...args);
+  };
+  try {
+    assert.equal(
+      store.verifyCredentials({ operatorName: 'أحمد محمد', operatorPhone: '0551111111', password: '' }),
+      null
+    );
+    assert.equal(calls, 1, 'a matched account with an empty password still performs scrypt');
+    calls = 0;
+    assert.equal(
+      store.verifyCredentials({ operatorName: 'غير موجود', operatorPhone: '0559999999', password: '' }),
+      null
+    );
+    assert.equal(calls, 1, 'an unmatched account performs the same scrypt operation');
+  } finally {
+    mutableCrypto.scryptSync = original;
+  }
 });
 
 test('legacy approved user without password sets one on the same identity', () => {

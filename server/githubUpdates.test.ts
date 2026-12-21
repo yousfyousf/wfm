@@ -359,13 +359,27 @@ test('preview channel selects only a published prerelease and accepts a newer sa
         return new Response(JSON.stringify([
           { tag_name: 'v2.0.96', name: 'Stable 2.0.96', prerelease: false, draft: false },
           {
+            tag_name: 'v2.0.99-preview.1', name: 'Preview 2.0.99', prerelease: true, draft: false,
+            published_at: '2026-12-21T11:00:00Z',
+            assets: [{ name: 'BalaghatTracker-Setup-x64.exe', size: 100, browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.99-preview.1/setup.exe' }],
+          },
+          {
             tag_name: 'v2.0.95-beta.2',
             name: 'Preview 2.0.95 beta 2',
             prerelease: true,
             draft: false,
             published_at: '2026-12-21T10:00:00Z',
             assets: [
-              { name: 'BalaghatTracker-Setup-x64.exe', browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.95-beta.2/BalaghatTracker-Setup-x64.exe' },
+              { name: 'BalaghatTracker-Setup-x64.exe', size: 100, browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.95-beta.2/BalaghatTracker-Setup-x64.exe' },
+              { name: 'BalaghatTracker-Android.apk', size: 200, browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.95-beta.2/BalaghatTracker-Android.apk' },
+            ],
+          },
+          {
+            tag_name: 'v2.0.95-beta.1', name: 'Preview 2.0.95 beta 1', prerelease: true, draft: false,
+            published_at: '2026-12-20T10:00:00Z', updated_at: '2026-12-20T10:10:00Z',
+            assets: [
+              { name: 'BalaghatTracker-Setup-x64.exe', size: 100, browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.95-beta.1/setup.exe' },
+              { name: 'BalaghatTracker-Android.apk', size: 200, browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.95-beta.1/app.apk' },
             ],
           },
         ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -402,6 +416,11 @@ test('preview channel reports no prerelease and never falls back to stable relea
       if (url.includes('/releases?per_page=30')) {
         return new Response(JSON.stringify([
           { tag_name: 'v2.0.96', name: 'Stable 2.0.96', prerelease: false, draft: false },
+          {
+            tag_name: 'v2.0.99-preview.1', name: 'Preview 2.0.99', prerelease: true, draft: false,
+            published_at: '2026-12-21T11:00:00Z',
+            assets: [{ name: 'BalaghatTracker-Setup-x64.exe', size: 100, browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.99-preview.1/setup.exe' }],
+          },
         ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       return new Response('Not Found', { status: 404 });

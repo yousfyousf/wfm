@@ -100,6 +100,7 @@ export function createTelemetryStore(options?: {
   let events: StoredTelemetryEvent[] = [];
   let deletedIds: string[] = [];
   let localPersistenceError: Error | null = null;
+  let localSequence = 0;
 
   const parsePayload = (parsed: { events?: unknown; deletedIds?: unknown } | null) => {
       if (!parsed || typeof parsed !== 'object') return;
@@ -114,6 +115,9 @@ export function createTelemetryStore(options?: {
             ...(typeof item.sqlRowId === 'number' && Number.isFinite(item.sqlRowId)
               ? { sqlRowId: item.sqlRowId }
               : {}),
+            localSeq: Number.isSafeInteger(item.localSeq) && Number(item.localSeq) > 0
+              ? (localSequence = Math.max(localSequence, Number(item.localSeq)), Number(item.localSeq))
+              : ++localSequence,
             deviceId: sanitizeTextField(item.deviceId, 64) || 'unknown_device',
             operatorName: sanitizeTextField(item.operatorName, 100) || 'مستخدم_عام',
             operatorPhone: sanitizePhoneField(item.operatorPhone, 30),
@@ -295,6 +299,7 @@ export function createTelemetryStore(options?: {
     const entry: StoredTelemetryEvent = {
       id,
       ...(cleanEventId ? { eventId: cleanEventId } : {}),
+      localSeq: ++localSequence,
       deviceId: sanitizeTextField(params.deviceId, 64) || 'unknown_device',
       operatorName: sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام',
       operatorPhone: sanitizePhoneField(params.operatorPhone, 30),
@@ -370,7 +375,8 @@ export function createTelemetryStore(options?: {
     }
 
     combined.sort(
-      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime() ||
+        (b.sqlRowId || 0) - (a.sqlRowId || 0) || b.id.localeCompare(a.id)
     );
     return combined.map(toPublicTelemetryEvent);
   };
@@ -664,8 +670,8 @@ export function createTelemetryStore(options?: {
     events: events.slice(0, MAX_STORED_EVENTS).map(toPublicTelemetryEvent),
     deletedIds: deletedIds.slice(-MAX_DELETED_TOMBSTONES),
   });
-  /** Explicit restore can revive events absent from today's store if the chosen backup has them. */
-  const importBackupMerge = (raw: unknown): number => {
+  /** A selected event may clear only its own deletion markers during restore. */
+  const importBackupMerge = (raw: unknown, selectedEventIds: readonly string[] = []): number => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 0;
     const source = raw as { events?: unknown; deletedIds?: unknown };
     const currentEvents = events;
@@ -683,9 +689,11 @@ export function createTelemetryStore(options?: {
       const ids = [event.id, event.eventId, event.sqlRowId ? `sql_${event.sqlRowId}` : undefined].filter(Boolean) as string[];
       return !ids.some((id) => backupDead.has(id));
     });
-    const revivedIds = new Set(activeBackupEvents.flatMap((event) =>
-      [event.id, event.eventId, event.sqlRowId ? `sql_${event.sqlRowId}` : undefined].filter(Boolean) as string[]
-    ));
+    const selected = new Set(selectedEventIds);
+    const explicitlyRevivedIds = new Set(activeBackupEvents.flatMap((event) => {
+      const ids = [event.id, event.eventId, event.sqlRowId ? `sql_${event.sqlRowId}` : undefined].filter(Boolean) as string[];
+      return ids.some((id) => selected.has(id)) ? ids : [];
+    }));
     const byId = new Map<string, StoredTelemetryEvent>();
     for (const event of [...currentEvents, ...activeBackupEvents]) {
       const previous = byId.get(event.id);
@@ -694,7 +702,7 @@ export function createTelemetryStore(options?: {
       }
     }
     deletedIds = [...new Set([
-      ...currentDeleted.filter((id) => !revivedIds.has(id)),
+      ...currentDeleted.filter((id) => !explicitlyRevivedIds.has(id)),
       ...backupDeleted,
     ])].slice(-MAX_DELETED_TOMBSTONES);
     const dead = new Set(deletedIds);
@@ -707,6 +715,24 @@ export function createTelemetryStore(options?: {
     return activeBackupEvents.length;
   };
   const listAll = () => events.map(toPublicTelemetryEvent);
+  const listAllForArchive = () => events.map((event) => ({
+    ...toPublicTelemetryEvent(event),
+    ...(Number.isSafeInteger(event.localSeq) ? { localSeq: event.localSeq } : {}),
+  }));
+  const getLocalCursor = () => localSequence;
+  const getLocalEventsAfterCursor = (after: number, limit = 500) => {
+    const cursor = Number.isSafeInteger(after) && after > 0 ? after : 0;
+    const safeLimit = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 500) : 200;
+    const pending = events
+      .filter((event) => Number.isSafeInteger(event.localSeq) && event.localSeq! > cursor)
+      .sort((a, b) => (a.localSeq || 0) - (b.localSeq || 0));
+    const selected = pending.slice(0, safeLimit);
+    return {
+      events: selected.map(toPublicTelemetryEvent),
+      nextCursor: selected.length ? selected[selected.length - 1]!.localSeq! : cursor,
+      hasMore: pending.length > safeLimit,
+    };
+  };
 
   return {
     recordEvent,
@@ -715,6 +741,9 @@ export function createTelemetryStore(options?: {
     deleteEvent,
     deleteEvents,
     listAll,
+    listAllForArchive,
+    getLocalCursor,
+    getLocalEventsAfterCursor,
     exportBackupSnapshot,
     importBackupMerge,
     initDurable,
@@ -1507,16 +1536,16 @@ export function createUserWorkspacesStore(options?: {
     };
   };
 
-  /**
-   * Explicit owner-backup restore differs from routine sync: when the chosen
-   * backup contains an active report, a newer server tombstone must not hide
-   * that record. Tombstones contained in the backup itself remain authoritative.
-   */
+  /** Per-report tombstones are cleared only for exact report ids selected by the owner. */
   const importBackupMerge = (
     raw: unknown,
-    options?: { accountKeyByLegacyKey?: ReadonlyMap<string, string> }
+    options?: {
+      accountKeyByLegacyKey?: ReadonlyMap<string, string>;
+      restoreSelection?: readonly { userKey: string; id: string }[];
+    }
   ): { workspaces: number; restoredReports: number } => {
     let restoredReports = 0;
+    const selectedReports = new Set((options?.restoreSelection || []).map((item) => `${item.userKey}\u0000${item.id}`));
     for (const parsedWorkspace of parseWorkspaceList(raw)) {
       const stableKey =
         options?.accountKeyByLegacyKey?.get(parsedWorkspace.userKey) ||
@@ -1552,10 +1581,11 @@ export function createUserWorkspacesStore(options?: {
           ...Object.values(backupWorkspace.templateReports || {}).flat().map((report) => report.id),
         ].filter((id) => !backupDeleted.has(id))
       );
+      const selectedActiveIds = new Set([...backupActiveIds].filter((id) => selectedReports.has(`${backupWorkspace.userKey}\u0000${id}`)));
       const currentForRestore: StoredUserWorkspace = {
         ...current,
         ownerDeletedReportIds: (current.ownerDeletedReportIds || []).filter(
-          (id) => !backupActiveIds.has(id)
+          (id) => !selectedActiveIds.has(id)
         ),
       };
       const merged = mergeWorkspacePair(currentForRestore, backupWorkspace);
@@ -2258,6 +2288,7 @@ export function createUserWorkspacesStore(options?: {
 export interface StoredBanEntry {
   userKey: string;
   deviceId?: string;
+  deviceIds?: string[];
   operatorName?: string;
   operatorPhone?: string;
   uid?: string;
@@ -2345,9 +2376,15 @@ function parseStoredBanEntry(item: unknown): StoredBanEntry | null {
   const b = item as Record<string, unknown>;
   const userKey = sanitizeTextField(b.userKey, 80);
   if (!userKey) return null;
+  const deviceIds = Array.isArray(b.deviceIds)
+    ? [...new Set(b.deviceIds.map((id) => sanitizeTextField(id, 64)).filter(Boolean))].slice(0, 64)
+    : [];
+  const singleDeviceId = sanitizeTextField(b.deviceId, 64);
+  if (singleDeviceId && !deviceIds.includes(singleDeviceId)) deviceIds.unshift(singleDeviceId);
   return {
     userKey,
-    ...(b.deviceId ? { deviceId: sanitizeTextField(b.deviceId, 64) } : {}),
+    ...(singleDeviceId ? { deviceId: singleDeviceId } : {}),
+    ...(deviceIds.length ? { deviceIds } : {}),
     ...(b.operatorName ? { operatorName: sanitizeTextField(b.operatorName, 100) } : {}),
     ...(b.operatorPhone ? { operatorPhone: sanitizePhoneField(b.operatorPhone, 30) } : {}),
     ...(b.uid ? { uid: sanitizeTextField(b.uid, 128) } : {}),
@@ -2573,6 +2610,7 @@ export function createBannedUsersStore(options?: {
   const banUser = (params: {
     userKey: string;
     deviceId?: string;
+    deviceIds?: unknown;
     operatorName?: string;
     operatorPhone?: string;
     uid?: string;
@@ -2581,12 +2619,20 @@ export function createBannedUsersStore(options?: {
   }): StoredBanEntry => {
     const cleanKey = sanitizeTextField(params.userKey, 80) || sanitizeTextField(params.deviceId, 64) || 'unknown';
     const cleanDeviceId = sanitizeTextField(params.deviceId || cleanKey, 64);
+    const cleanDeviceIds = new Set<string>(cleanDeviceId ? [cleanDeviceId] : []);
+    if (Array.isArray(params.deviceIds)) {
+      for (const rawId of params.deviceIds.slice(0, 64)) {
+        const cleanId = sanitizeTextField(rawId, 64);
+        if (cleanId) cleanDeviceIds.add(cleanId);
+      }
+    }
     const cleanName = sanitizeTextField(params.operatorName, 100);
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     const cleanUid = sanitizeTextField(params.uid, 128);
     const identity = banIdentityOf({
       userKey: cleanKey,
       deviceId: cleanDeviceId,
+      deviceIds: [...cleanDeviceIds],
       operatorPhone: cleanPhone,
       uid: cleanUid,
     });
@@ -2601,6 +2647,7 @@ export function createBannedUsersStore(options?: {
     const entry: StoredBanEntry = {
       userKey: cleanKey,
       ...(cleanDeviceId ? { deviceId: cleanDeviceId } : {}),
+      ...(cleanDeviceIds.size ? { deviceIds: [...cleanDeviceIds] } : {}),
       ...(cleanName ? { operatorName: cleanName } : {}),
       ...(cleanPhone ? { operatorPhone: cleanPhone } : {}),
       ...(cleanUid ? { uid: cleanUid } : {}),
@@ -2677,6 +2724,7 @@ export function createBannedUsersStore(options?: {
     for (const entry of removed) {
       userKeys.add(entry.userKey);
       if (entry.deviceId) deviceIds.add(entry.deviceId);
+      for (const deviceId of entry.deviceIds || []) deviceIds.add(deviceId);
       if (entry.operatorPhone) operatorPhones.add(entry.operatorPhone);
       if (entry.uid) uids.add(entry.uid);
     }
@@ -2737,6 +2785,7 @@ export function createBannedUsersStore(options?: {
   const isBanned = (params: {
     userKey?: unknown;
     deviceId?: unknown;
+    deviceIds?: unknown;
     operatorPhone?: unknown;
     uid?: unknown;
   }): StoredBanEntry | null => {
@@ -2841,8 +2890,6 @@ export interface StoredUserApproval {
   epoch?: number;
   /** Set on a pending rebind request targeting an existing approval key. */
   rebindOf?: string;
-  /** Explicit password-based sync requests must stay pending for owner review. */
-  ownerApprovalRequired?: boolean;
 }
 
 /** Dashboard/status-safe projection: no secret or password hash, ever. */
@@ -2905,9 +2952,9 @@ export function verifyOperatorPasswordHash(
   storedHash: unknown,
   password: unknown
 ): boolean {
-  if (!isValidOperatorPasswordHash(storedHash) || typeof password !== 'string' || !password) {
-    return false;
-  }
+  if (!isValidOperatorPasswordHash(storedHash)) return false;
+  const hasPassword = typeof password === 'string' && password.length > 0;
+  const candidatePassword = hasPassword ? password : 'wfm-invalid-operator-password';
   try {
     const [, nRaw, rRaw, pRaw, saltB64, hashB64] = storedHash.split('$');
     const N = Number(nRaw);
@@ -2920,13 +2967,13 @@ export function verifyOperatorPasswordHash(
     }
     const expected = Buffer.from(hashB64, 'base64');
     if (expected.length < 32 || expected.length > 128) return false;
-    const derived = crypto.scryptSync(password, Buffer.from(saltB64, 'base64'), expected.length, {
+    const derived = crypto.scryptSync(candidatePassword, Buffer.from(saltB64, 'base64'), expected.length, {
       N,
       r,
       p,
       maxmem: 128 * 1024 * 1024,
     });
-    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+    return hasPassword && derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
   } catch {
     return false;
   }
@@ -2971,8 +3018,6 @@ export interface RegisteredUser {
   addedBy: string;
 }
 
-const MAX_REGISTERED_USERS = 200;
-
 export function createUserRegistrationStore(options?: {
   persistFilePath?: string;
   durableAdapter?: DurableCollectionAdapter;
@@ -2981,11 +3026,13 @@ export function createUserRegistrationStore(options?: {
   const registeredVersion = createDurableVersionTracker('registeredUsers');
   const durableSaver = createDurableSaver(options?.durableAdapter, 'registeredUsers', registeredVersion);
   const users = new Map<string, RegisteredUser>();
+  let lastDurableLoadAt = 0;
+  let durableLoadInFlight: Promise<void> | null = null;
 
   const parseUsers = (parsed: unknown): RegisteredUser[] => {
     const out: RegisteredUser[] = [];
     if (Array.isArray(parsed)) {
-      for (const item of parsed.slice(0, MAX_REGISTERED_USERS)) {
+      for (const item of parsed) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
         const u = item as Record<string, unknown>;
         const email = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
@@ -3029,7 +3076,7 @@ export function createUserRegistrationStore(options?: {
   };
 
   const saveToDisk = () => {
-    const list = Array.from(users.values()).slice(0, MAX_REGISTERED_USERS);
+    const list = Array.from(users.values());
     durableSaver.schedule(list);
     if (!persistFilePath) return;
     try {
@@ -3037,6 +3084,35 @@ export function createUserRegistrationStore(options?: {
     } catch {
       // ignore disk persistence failures; durable adapter remains authoritative
     }
+  };
+
+  const refreshFromDurable = async (force = false): Promise<void> => {
+    if (!options?.durableAdapter) return;
+    const now = Date.now();
+    if (!force && now - lastDurableLoadAt < 5000) return;
+    if (durableLoadInFlight) return durableLoadInFlight;
+    lastDurableLoadAt = now;
+    durableLoadInFlight = (async () => {
+      try {
+        await durableSaver.flush();
+        const loaded = await registeredVersion.load(options.durableAdapter!);
+        if (!loaded.changed) return;
+        users.clear();
+        for (const entry of parseUsers(loaded.payload)) users.set(entry.email, entry);
+        if (persistFilePath) {
+          try {
+            atomicWriteJsonSync(persistFilePath, Array.from(users.values()));
+          } catch {
+            // The durable adapter remains authoritative.
+          }
+        }
+      } catch {
+        lastDurableLoadAt = 0;
+      } finally {
+        durableLoadInFlight = null;
+      }
+    })();
+    return durableLoadInFlight;
   };
 
   const initDurable = async (): Promise<{ durable: boolean }> => {
@@ -3063,10 +3139,6 @@ export function createUserRegistrationStore(options?: {
       addedBy: sanitizeTextField(params.addedBy, 120),
     };
     users.set(email, entry);
-    if (users.size > MAX_REGISTERED_USERS) {
-      const oldestKey = users.keys().next().value;
-      if (oldestKey && oldestKey !== email) users.delete(oldestKey);
-    }
     saveToDisk();
     return entry;
   };
@@ -3126,6 +3198,7 @@ export function createUserRegistrationStore(options?: {
     exportRaw,
     importMerge,
     initDurable,
+    refreshFromDurable,
     flushPersistence: durableSaver.flush,
   };
 }
@@ -3223,7 +3296,6 @@ export function createUserApprovalStore(options?: {
                 ? Math.max(0, Math.trunc(a.epoch))
                 : 0,
             ...(a.rebindOf ? { rebindOf: sanitizeTextField(a.rebindOf, 120) } : {}),
-            ...(a.ownerApprovalRequired === true ? { ownerApprovalRequired: true } : {}),
           });
         }
       }
@@ -3395,7 +3467,6 @@ export function createUserApprovalStore(options?: {
     operatorName?: string;
     operatorPhone?: string;
     deviceSecretHash?: string;
-    ownerApprovalRequired?: boolean;
     /** Registration password; hashed with scrypt before storage, never kept raw. */
     password?: string;
   }): StoredUserApproval => {
@@ -3441,7 +3512,6 @@ export function createUserApprovalStore(options?: {
         deviceSecretHash: cleanHash,
         epoch: existing.epoch || 0,
         rebindOf: existing.userKey,
-        ...(params.ownerApprovalRequired ? { ownerApprovalRequired: true } : {}),
       };
       approvals.set(rebindKey, rebind);
       evictOverflowPending(rebindKey);
@@ -3469,7 +3539,6 @@ export function createUserApprovalStore(options?: {
         devices: [{ deviceId: cleanDeviceId, deviceSecretHash: cleanHash, addedAt: now }],
         ...passwordFields(),
         epoch: 0,
-        ...(params.ownerApprovalRequired ? { ownerApprovalRequired: true } : {}),
       };
       approvals.set(altKey, alt);
       evictOverflowPending(altKey);
@@ -3510,7 +3579,6 @@ export function createUserApprovalStore(options?: {
       // from the same bound device secret; approved records never reach here.
       ...passwordFields(),
       epoch: existing?.epoch || 0,
-      ...(params.ownerApprovalRequired ? { ownerApprovalRequired: true } : {}),
     };
     if (cleanDeviceId && entry.deviceSecretHash) {
       entry.devices = entryDevices(entry);
@@ -3592,7 +3660,6 @@ export function createUserApprovalStore(options?: {
     }
 
     entry.status = 'approved';
-    delete entry.ownerApprovalRequired;
     entry.publicId = entry.publicId || generatePublicId();
     entry.registeredAt = entry.registeredAt || entry.requestedAt;
     entry.devices = entryDevices(entry);
@@ -3648,7 +3715,7 @@ export function createUserApprovalStore(options?: {
   const getStatus = (rawUserKey: string): PublicUserApproval | null => {
     const key = sanitizeTextField(rawUserKey, 120);
     if (!key) return null;
-    const entry = approvals.get(key) || getByDeviceId(key);
+    const entry = approvals.get(key) || getByDeviceId(key) || getByPublicId(key);
     return entry ? toPublicApproval(entry) : null;
   };
 
@@ -3672,6 +3739,14 @@ export function createUserApprovalStore(options?: {
     return (
       Array.from(approvals.values()).find((e) => !e.rebindOf && e.publicId === publicId) || null
     );
+  };
+
+  /** Return bound device identifiers only; never expose device secrets or hashes. */
+  const getDeviceIds = (rawUserKey: string): string[] => {
+    const key = sanitizeTextField(rawUserKey, 120);
+    if (!key) return [];
+    const entry = approvals.get(key) || getByDeviceId(key) || getByPublicId(key);
+    return entry ? entryDevices(entry).map((device) => device.deviceId) : [];
   };
 
   const verifyDeviceSecret = (
@@ -3724,7 +3799,7 @@ export function createUserApprovalStore(options?: {
               normalizeOperatorNameForCredentialMatch(e.operatorName) === nameKey
           ) || null
         : null;
-    if (!entry || !entry.passwordHash) {
+    if (!entry || !isValidOperatorPasswordHash(entry.passwordHash)) {
       if (!dummyPasswordHash) {
         dummyPasswordHash = hashOperatorPassword(crypto.randomBytes(24).toString('hex'));
       }
@@ -3914,7 +3989,7 @@ export function createUserApprovalStore(options?: {
   const deleteUser = (rawUserKey: string): StoredUserApproval | null => {
     const key = sanitizeTextField(rawUserKey, 120);
     if (!key) return null;
-    const entry = approvals.get(key) || getByDeviceId(key);
+    const entry = approvals.get(key) || getByDeviceId(key) || getByPublicId(key);
     if (!entry) return null;
     approvals.delete(entry.userKey);
     saveToDisk();
@@ -3963,6 +4038,7 @@ export function createUserApprovalStore(options?: {
     getStatus,
     getByDeviceId,
     getByPublicId,
+    getDeviceIds,
     verifyDeviceSecret,
     verifyPassword,
     verifyCredentials,

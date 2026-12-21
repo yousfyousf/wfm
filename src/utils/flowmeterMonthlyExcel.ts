@@ -34,6 +34,7 @@ import {
 } from './excelImageAnchor';
 import { buildFlowmeterInsights, computeFlowmeterAnalysis } from './flowmeterAnalysis';
 import type { CodeTemplateDefinition } from './templatesClient';
+import type { SupportedLanguage } from './i18n';
 import {
   computeCodeIndicator,
   computeRegionIndicators,
@@ -80,7 +81,11 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   previousData?: FlowmeterMonthData;
   previousDates?: string[];
   styleConfig?: Partial<ExcelTableStyleConfig>;
+  language?: SupportedLanguage;
 }): Promise<Blob> {
+  const language = params.language ?? 'ar';
+  const ar = language === 'ar';
+  const tr = (arabic: string, english: string) => ar ? arabic : english;
   const { style, headerHex } = resolveStyle(params.styleConfig);
   const photos: Record<string, string> = {};
   for (const [k, v] of Object.entries(params.photos)) {
@@ -91,13 +96,13 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   const workbook = new ExcelJS.Workbook();
   const dates = monthDayDates(params.year, params.month);
   const mainSheetName = sanitizeExcelSheetName(
-    style.customSheetName || 'قراءة الفلوميتر + الكمية',
-    'قراءة الفلوميتر + الكمية'
+    style.customSheetName || tr('قراءة الفلوميتر + الكمية', 'Flowmeter Reading + Quantity'),
+    tr('قراءة الفلوميتر + الكمية', 'Flowmeter Reading + Quantity')
   );
   const ws = workbook.addWorksheet(mainSheetName, {
     views: [
       {
-        rightToLeft: resolveSheetRightToLeft(style, 'ar'),
+        rightToLeft: resolveSheetRightToLeft(style, language),
         ...(style.freezeHeader || style.freezeColumns > 0
           ? {
               state: 'frozen' as const,
@@ -110,7 +115,7 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
     ],
   });
   applyExcelPrintSetup(ws as never, style, {
-    fallbackTitle: 'قراءة الفلوميتر + الكمية',
+    fallbackTitle: tr('قراءة الفلوميتر + الكمية', 'Flowmeter Reading + Quantity'),
     headerRowCount: 2,
   });
 
@@ -118,17 +123,19 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   const subCols = 3;
   const totalCol = leading + 1 + dates.length * subCols;
   const photoCol = totalCol + 1;
-  const indicatorHeaders = ['المتوسط اليومي', 'أعلى يوم (الكمية)', 'أعلى يوم (التاريخ)', 'الأيام المعبأة', 'نسبة الاكتمال %', 'آخر قراءة'];
+  const indicatorHeaders = ar
+    ? ['المتوسط اليومي', 'أعلى يوم (الكمية)', 'أعلى يوم (التاريخ)', 'الأيام المعبأة', 'نسبة الاكتمال %', 'آخر قراءة']
+    : ['Daily average', 'Peak day (quantity)', 'Peak day (date)', 'Filled days', 'Completion %', 'Last reading'];
   const lastCol = photoCol + indicatorHeaders.length;
 
-  const row1: Array<string | number> = ['CITY', 'اسم المدينة/ قرية'];
+  const row1: Array<string | number> = [tr('CITY', 'CITY'), tr('اسم المدينة/ قرية', 'Location / Village')];
   const row2: Array<string | number> = ['', ''];
   dates.forEach((d) => {
     row1.push(d, '', '');
-    row2.push('قبل', 'بعد', 'الكمية');
+    row2.push(tr('قبل', 'Before'), tr('بعد', 'After'), tr('الكمية', 'Quantity'));
   });
-  row1.push(`${params.year}-${String(params.month).padStart(2, '0')}`, 'صورة القراءة', 'مؤشرات المنطقة', ...indicatorHeaders.slice(1).map(() => ''));
-  row2.push('TOTAL', 'صورة القراءة', ...indicatorHeaders);
+  row1.push(`${params.year}-${String(params.month).padStart(2, '0')}`, tr('صورة القراءة', 'Reading photo'), tr('مؤشرات المنطقة', 'Location indicators'), ...indicatorHeaders.slice(1).map(() => ''));
+  row2.push(tr('TOTAL', 'TOTAL'), tr('صورة القراءة', 'Reading photo'), ...indicatorHeaders);
 
   const r1 = ws.addRow(row1);
   const r2 = ws.addRow(row2);
@@ -262,27 +269,27 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
     previousData: params.previousData,
     previousDates: params.previousDates,
   });
-  const aws = workbook.addWorksheet('المؤشرات والتحليل', {
-    views: [{ rightToLeft: true, showGridLines: true }],
+  const aws = workbook.addWorksheet(tr('المؤشرات والتحليل', 'Indicators & Analysis'), {
+    views: [{ rightToLeft: resolveSheetRightToLeft(style, language), showGridLines: true }],
   });
   aws.getColumn(1).width = 42;
   aws.getColumn(2).width = 22;
   aws.getColumn(3).width = 22;
   aws.getColumn(4).width = 22;
   aws.getColumn(5).width = 22;
-  const titleRow = aws.addRow([`المؤشرات والتحليل — ${params.year}-${String(params.month).padStart(2, '0')}`]);
+  const titleRow = aws.addRow([`${tr('المؤشرات والتحليل', 'Indicators & Analysis')} — ${params.year}-${String(params.month).padStart(2, '0')}`]);
   titleRow.getCell(1).font = { name: style.headerFontName, size: 13, bold: true, color: { argb: `FF${headerHex}` } } as never;
   const summaryRows: Array<[string, string | number]> = [
-    ['إجمالي كمية الشهر', analysis.total],
-    ['المتوسط اليومي (أيام معبأة)', analysis.dailyAverage],
-    ['أعلى منطقة', analysis.topRegion ? `${analysis.topRegion.name} (${analysis.topRegion.total})` : '—'],
-    ['نسبة اكتمال التعبئة %', analysis.completionPercent],
-    ['المناطق المعبأة', `${analysis.filledRegions}/${analysis.regionsCount}`],
-    ['قراءات سالبة', analysis.negatives.length],
-    ['قفزات شاذة', analysis.spikes.length],
-    ['يوم الذروة', analysis.peakDay ? `${analysis.peakDay.date} (${analysis.peakDay.total})` : '—'],
-    ['إجمالي الشهر السابق', analysis.previous.hasData ? analysis.previous.total : 'لا توجد بيانات'],
-    ['نسبة التغير عن الشهر السابق %', analysis.previous.changePercent ?? '—'],
+    [tr('إجمالي كمية الشهر', 'Monthly quantity total'), analysis.total],
+    [tr('المتوسط اليومي (أيام معبأة)', 'Daily average (filled days)'), analysis.dailyAverage],
+    [tr('أعلى منطقة', 'Top location'), analysis.topRegion ? `${analysis.topRegion.name} (${analysis.topRegion.total})` : '—'],
+    [tr('نسبة اكتمال التعبئة %', 'Entry completion %'), analysis.completionPercent],
+    [tr('المناطق المعبأة', 'Locations with entries'), `${analysis.filledRegions}/${analysis.regionsCount}`],
+    [tr('قراءات سالبة', 'Negative readings'), analysis.negatives.length],
+    [tr('قفزات شاذة', 'Unusual spikes'), analysis.spikes.length],
+    [tr('يوم الذروة', 'Peak day'), analysis.peakDay ? `${analysis.peakDay.date} (${analysis.peakDay.total})` : '—'],
+    [tr('إجمالي الشهر السابق', 'Previous-month total'), analysis.previous.hasData ? analysis.previous.total : tr('لا توجد بيانات', 'No data')],
+    [tr('نسبة التغير عن الشهر السابق %', 'Change vs. previous month %'), analysis.previous.changePercent ?? '—'],
   ];
   for (const [label, value] of summaryRows) {
     const row = aws.addRow([label, value]);
@@ -290,7 +297,7 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
     row.getCell(2).font = { name: style.headerFontName, size: 11 } as never;
   }
   aws.addRow([]);
-  const rankHeader = aws.addRow(['ترتيب المناطق', 'إجمالي الشهر', 'النسبة من الإجمالي %', 'الأيام المعبأة', 'التغير عن الشهر السابق %']);
+  const rankHeader = aws.addRow([tr('ترتيب المناطق', 'Location ranking'), tr('إجمالي الشهر', 'Monthly total'), tr('النسبة من الإجمالي %', 'Share of total %'), tr('الأيام المعبأة', 'Filled days'), tr('التغير عن الشهر السابق %', 'Change vs. previous month %')]);
   rankHeader.eachCell((cell) => {
     cell.fill = excelHeaderFill(headerHex) as never;
     cell.font = excelHeaderFont(style) as never;
@@ -300,7 +307,7 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
     aws.addRow([r.name, r.total, r.sharePercent, r.filledDays, r.changePercent ?? '—']);
   }
   aws.addRow([]);
-  const dailyHeader = aws.addRow(['التاريخ', 'إجمالي الكمية اليومي', 'عدد المناطق المعبأة']);
+  const dailyHeader = aws.addRow([tr('التاريخ', 'Date'), tr('إجمالي الكمية اليومي', 'Daily quantity total'), tr('عدد المناطق المعبأة', 'Locations with entries')]);
   dailyHeader.eachCell((cell) => {
     cell.fill = excelHeaderFill(headerHex) as never;
     cell.font = excelHeaderFont(style) as never;
@@ -310,9 +317,9 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
     aws.addRow([d.date, d.total, d.filledRegions]);
   }
   aws.addRow([]);
-  const insightsTitle = aws.addRow(['تحليل وتنبيهات تلقائية']);
+  const insightsTitle = aws.addRow([tr('تحليل وتنبيهات تلقائية', 'Analysis & automatic alerts')]);
   insightsTitle.getCell(1).font = { name: style.headerFontName, size: 11, bold: true } as never;
-  for (const line of buildFlowmeterInsights(analysis)) {
+  for (const line of buildFlowmeterInsights(analysis, language)) {
     const row = aws.addRow([line]);
     row.getCell(1).alignment = { wrapText: true, vertical: 'middle' };
     row.height = 30;
@@ -325,15 +332,34 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
 }
 
 /** تصدير قالب مصمم بالكود: صفوف/مناطق × أعمدة معرّفة + مؤشرات في الأسفل. */
+function localizeCodeIndicatorKind(
+  kind: CodeTemplateDefinition['indicators'][number]['kind'],
+  language: SupportedLanguage
+): string {
+  if (language === 'en') return kind;
+  const labels: Record<CodeTemplateDefinition['indicators'][number]['kind'], string> = {
+    sum: 'المجموع',
+    average: 'المتوسط',
+    max: 'الأقصى',
+    min: 'الأدنى',
+    count: 'العدد',
+    completion: 'نسبة الإكمال',
+  };
+  return labels[kind];
+}
+
+/** تصدير قالب مصمم بالكود: صفوف/مناطق × أعمدة معرّفة + مؤشرات في الأسفل. */
 export async function exportCodeTemplateToExcelBlob(params: {
   definition: CodeTemplateDefinition;
   values: Record<string, Record<string, string>>;
   styleConfig?: Partial<ExcelTableStyleConfig>;
+  language?: SupportedLanguage;
 }): Promise<Blob> {
   const { style, headerHex } = resolveStyle(params.styleConfig);
   const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
   const { definition } = params;
+  const language = params.language ?? 'ar';
   const values: Record<string, Record<string, string>> = {};
   for (const [row, cols] of Object.entries(params.values)) {
     values[row] = {};
@@ -346,12 +372,12 @@ export async function exportCodeTemplateToExcelBlob(params: {
   }
   const codeSheetName = sanitizeExcelSheetName(
     style.customSheetName || definition.name,
-    'قالب'
+    language === 'en' ? 'Template' : 'قالب'
   );
   const ws = workbook.addWorksheet(codeSheetName, {
     views: [
       {
-        rightToLeft: resolveSheetRightToLeft(style, 'ar'),
+        rightToLeft: resolveSheetRightToLeft(style, language),
         ...(style.freezeHeader || style.freezeColumns > 0
           ? {
               state: 'frozen' as const,
@@ -367,7 +393,8 @@ export async function exportCodeTemplateToExcelBlob(params: {
     fallbackTitle: definition.name,
     headerRowCount: 1,
   });
-  const codeHeaders = dedupeExportHeaders(['الصف / المنطقة', ...definition.columns.map((c) => c.name)]);
+  const firstHeader = language === 'en' ? 'Row / Region' : 'الصف / المنطقة';
+  const codeHeaders = dedupeExportHeaders([firstHeader, ...definition.columns.map((c) => c.name)]);
   const header = ws.addRow(codeHeaders);
   header.height = resolvedHeaderRowHeight(style, 28, 2.4);
   for (let c = 1; c <= codeHeaders.length; c += 1) {
@@ -384,7 +411,7 @@ export async function exportCodeTemplateToExcelBlob(params: {
         ? scaledColumnWidth(20, style, FLOATING_IMAGE_COLUMN_WIDTH)
         : scaledColumnWidth(18, style);
   });
-  const rows = definition.rows.length > 0 ? definition.rows : ['صف 1'];
+  const rows = definition.rows.length > 0 ? definition.rows : [language === 'en' ? 'Row 1' : 'صف 1'];
   rows.forEach((rowLabel, idx) => {
     const rowValues: Array<string | number> = [rowLabel];
     const pending: Array<{ col: number; dataUrl: string }> = [];
@@ -418,7 +445,7 @@ export async function exportCodeTemplateToExcelBlob(params: {
   }
   if (definition.indicators.length > 0) {
     ws.addRow([]);
-    const title = ws.addRow(['المؤشرات']);
+    const title = ws.addRow([language === 'en' ? 'Indicators' : 'المؤشرات']);
     title.getCell(1).font = excelHeaderFont(style) as never;
     title.getCell(1).fill = excelHeaderFill(headerHex) as never;
     title.getCell(1).alignment = excelHeaderAlignment(style) as never;
@@ -431,7 +458,7 @@ export async function exportCodeTemplateToExcelBlob(params: {
         return raw !== '' && Number.isFinite(n) ? n : null;
       });
       const indRow = ws.addRow([
-        ind.label || `${ind.column} (${ind.kind})`,
+        ind.label || `${ind.column} (${localizeCodeIndicatorKind(ind.kind, language)})`,
         Math.round(computeCodeIndicator(nums, ind.kind, rows.length) * 100) / 100,
       ]);
       indRow.height = style.rowHeight;

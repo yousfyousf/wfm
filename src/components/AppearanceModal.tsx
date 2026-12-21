@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   Bell,
   Check,
   History,
   Languages,
   Lock,
-  MousePointer2,
   Moon,
   Palette,
   PlugZap,
@@ -20,7 +21,6 @@ import {
 } from 'lucide-react';
 import {
   ACCENT_SWATCHES,
-  BRAND_ICON_OPTIONS,
   STAT_CARD_PALETTES,
   THEME_PRESETS,
   getLastAutoLowSpecEvaluation,
@@ -29,19 +29,25 @@ import {
   type GlassIntensity,
   type StatCardPaletteId,
   type ThemePresetId,
+  type UiDensity,
+  type UiFontScale,
 } from '../utils/appearance';
 import {
   collectDeviceCapabilitySnapshot,
   evaluateDeviceCapabilities,
   type DeviceCapabilityEvaluation,
 } from '../utils/deviceCapabilities';
-import {
-  CUSTOM_CURSOR_OPTIONS,
-  isCustomCursorSupportedRuntime,
-  type CustomCursorStyle,
-} from '../utils/cursor';
 import { BrandLogoIcon } from './BrandLogoIcon';
 import { useLanguage } from '../utils/i18n';
+import {
+  closeSettingsModal,
+  createSettingsTabNavigation,
+  goBackSettingsTab,
+  selectSettingsTab,
+  type SettingsModalTabId,
+} from '../utils/settingsTabNavigation';
+
+export type { SettingsModalTabId } from '../utils/settingsTabNavigation';
 
 interface AppearanceTriggerButtonProps {
   appearance: AppearancePreferences;
@@ -78,8 +84,6 @@ export const AppearanceTriggerButton: React.FC<AppearanceTriggerButtonProps> = (
   );
 };
 
-export type SettingsModalTabId = 'appearance' | 'tools';
-
 interface AppearanceModalProps {
   isOpen: boolean;
   appearance: AppearancePreferences;
@@ -94,7 +98,6 @@ interface AppearanceModalProps {
   onNotify?: (message: string) => void;
   // Consolidated Top-Settings Tools (moved out of direct workspace toolbar)
   onOpenAlertsBackupSettings?: () => void;
-  onOpenProgramCustomizer?: () => void;
   onOpenExcelStyle?: () => void;
   onOpenExcelSubsection?: (sub: 'templates' | 'style' | 'editor' | 'analytics') => void;
   onOpenComposio?: () => void;
@@ -128,7 +131,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   onClose,
   onNotify,
   onOpenAlertsBackupSettings,
-  onOpenProgramCustomizer,
   onOpenExcelStyle,
   onOpenExcelSubsection,
   onOpenComposio,
@@ -146,17 +148,19 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   const isEn = language === 'en';
   const hasToolsSection = Boolean(
     onOpenAlertsBackupSettings ||
-      onOpenProgramCustomizer ||
       onOpenComposio ||
       (isAppLockEnabled && onOpenDataProtection) ||
       onOpenActivityLog ||
       onOpenDashboardLogin
   );
-  const [activeSectionTab, setActiveSectionTab] = useState<SettingsModalTabId>(initialTab);
+  const [tabNavigation, setTabNavigation] = useState(() =>
+    createSettingsTabNavigation(initialTab)
+  );
+  const activeSectionTab = tabNavigation.activeTab;
 
   useEffect(() => {
     if (isOpen) {
-      setActiveSectionTab(initialTab);
+      setTabNavigation(createSettingsTabNavigation(initialTab));
     }
   }, [isOpen, initialTab]);
 
@@ -209,14 +213,26 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isEn ? 'Close settings' : 'إغلاق نافذة الإعدادات'}
-            className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              data-testid="settings-back-btn"
+              onClick={() => setTabNavigation((current) => goBackSettingsTab(current))}
+              aria-label={isEn ? 'Back to previous page' : 'العودة إلى الصفحة السابقة'}
+              className="px-2 min-h-[40px] inline-flex items-center justify-center gap-1 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              {isRtl ? <ArrowRight className="w-4 h-4" aria-hidden="true" /> : <ArrowLeft className="w-4 h-4" aria-hidden="true" />}
+              <span>{isEn ? 'Back' : 'العودة'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => closeSettingsModal(onClose)}
+              aria-label={isEn ? 'Close settings' : 'إغلاق نافذة الإعدادات'}
+              className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Top Settings Modal Section Tabs */}
@@ -228,7 +244,9 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
           <button
             type="button"
             data-testid="settings-tab-appearance"
-            onClick={() => setActiveSectionTab('appearance')}
+            onClick={() =>
+              setTabNavigation((current) => selectSettingsTab(current, 'appearance'))
+            }
             className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2.5 text-xs font-bold transition-all cursor-pointer ${
               activeSectionTab === 'appearance'
                 ? 'text-white shadow-xs'
@@ -249,7 +267,9 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             <button
               type="button"
               data-testid="settings-tab-tools"
-              onClick={() => setActiveSectionTab('tools')}
+              onClick={() =>
+                setTabNavigation((current) => selectSettingsTab(current, 'tools'))
+              }
               className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2.5 text-xs font-bold transition-all cursor-pointer ${
                 activeSectionTab === 'tools'
                   ? 'text-white shadow-xs'
@@ -392,6 +412,93 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              <section
+                className="glass-subtle rounded-xl p-3 border border-slate-200/70 dark:border-white/10 space-y-3"
+                data-testid="settings-ui-customization"
+                aria-label={isEn ? 'Interface customization' : 'تخصيص الواجهة'}
+              >
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 shrink-0" style={{ color: appearance.accentColor }} />
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                      {isEn ? 'Interface size & density' : 'حجم الواجهة وكثافتها'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {isEn
+                        ? 'Adjust relative text size and table row spacing.'
+                        : 'اضبط حجم النص والمسافات وارتفاع صفوف الجداول.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5" data-testid="settings-font-scale-control">
+                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      {isEn ? 'Text & interface size' : 'حجم النص والواجهة'}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        { value: 90, labelAr: 'أصغر', labelEn: 'Smaller' },
+                        { value: 100, labelAr: 'افتراضي', labelEn: 'Default' },
+                        { value: 110, labelAr: 'أكبر', labelEn: 'Larger' },
+                      ] as const).map((option) => {
+                        const selected = appearance.fontScale === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            aria-pressed={selected}
+                            data-testid={`settings-font-scale-${option.value}`}
+                            onClick={() => onUpdateAppearance({ fontScale: option.value as UiFontScale })}
+                            className={`rounded-lg border px-2 py-2 min-h-[38px] text-[11px] font-semibold transition-colors cursor-pointer ${
+                              selected
+                                ? 'text-white shadow-xs'
+                                : 'text-slate-700 dark:text-slate-300 border-slate-300/70 dark:border-white/15 hover:bg-white/60 dark:hover:bg-slate-700/60'
+                            }`}
+                            style={selected ? { backgroundColor: appearance.accentColor, borderColor: appearance.accentColor } : undefined}
+                          >
+                            <span className="block">{option.value}%</span>
+                            <span className="block opacity-80">{isEn ? option.labelEn : option.labelAr}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5" data-testid="settings-ui-density-control">
+                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      {isEn ? 'Interface & table density' : 'كثافة الواجهة والجداول'}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        { value: 'compact', labelAr: 'مضغوط', labelEn: 'Compact' },
+                        { value: 'standard', labelAr: 'قياسي', labelEn: 'Standard' },
+                        { value: 'comfortable', labelAr: 'مريح', labelEn: 'Comfortable' },
+                      ] as const).map((option) => {
+                        const selected = appearance.uiDensity === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            aria-pressed={selected}
+                            data-testid={`settings-ui-density-${option.value}`}
+                            onClick={() => onUpdateAppearance({ uiDensity: option.value as UiDensity })}
+                            className={`rounded-lg border px-2 py-2 min-h-[38px] text-[11px] font-semibold transition-colors cursor-pointer ${
+                              selected
+                                ? 'text-white shadow-xs'
+                                : 'text-slate-700 dark:text-slate-300 border-slate-300/70 dark:border-white/15 hover:bg-white/60 dark:hover:bg-slate-700/60'
+                            }`}
+                            style={selected ? { backgroundColor: appearance.accentColor, borderColor: appearance.accentColor } : undefined}
+                          >
+                            {isEn ? option.labelEn : option.labelAr}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </section>
 
               {/* Theme Presets */}
               <div className="space-y-2.5">
@@ -566,7 +673,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
               {/* Glassmorphism Intensity */}
               <div className="space-y-2.5">
                 <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                  {isEn ? 'Glassmorphism Intensity' : 'درجة الشفافية الزجاجية (Glassmorphism)'}
+                  {isEn ? 'Glassmorphism Intensity' : 'درجة تأثير الزجاج'}
                 </h3>
                 <div className="grid grid-cols-3 gap-2.5">
                   {GLASS_LEVELS.map((level) => {
@@ -603,7 +710,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-                        {isEn ? 'Low-Spec / Lite Device Mode' : 'وضع الأجهزة الضعيفة (Lite / Low-Spec Mode)'}
+                        {isEn ? 'Low-Spec / Lite Device Mode' : 'وضع الأجهزة محدودة الإمكانات'}
                       </h3>
                       {appearance.lowSpecMode && appearance.lowSpecModeSource === 'auto' && (
                         <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
@@ -690,172 +797,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 </div>
               </div>
 
-              {/* Official Locked Brand Emblem (cannot be replaced or altered) */}
-              <div
-                data-testid="locked-brand-logo-section"
-                className="rounded-2xl glass-subtle p-3.5 border border-sky-400/35 flex items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <BrandLogoIcon iconId="shield" size="md" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <span>{isEn ? 'Official «Follow-Up System» Emblem' : 'الشعار الرسمي المعتمد — «نظام المتابعة»'}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {isEn
-                        ? 'Permanently locked Blue Shield logo for consistent brand identity across all screens & updates.'
-                        : 'تم تثبيت شعار الدرع الأزرق الأصلي ومنع تغييره أو استبداله حفاظاً على هوية النظام.'}
-                    </p>
-                  </div>
-                </div>
-                <span className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 border border-sky-500/35 px-2.5 py-1 text-[10px] font-bold text-sky-700 dark:text-sky-300 shrink-0">
-                  <Lock className="w-3 h-3" aria-hidden="true" />
-                  <span>{isEn ? 'Locked' : 'مثبّت رسمياً'}</span>
-                </span>
-              </div>
-
-              {/* Dedicated Cursor Settings Panel (Desktop Browsers/Apps Only; Ignored on Touch/Android) */}
-              <div
-                className="rounded-2xl glass-subtle p-4 space-y-3 border border-slate-200/70 dark:border-white/10"
-                data-testid="cursor-settings-panel"
-              >
-                <div
-                  className="flex flex-wrap items-center justify-between gap-2.5"
-                  data-testid="appearance-cursor-section"
-                >
-                  <div className="min-w-0">
-                    <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <MousePointer2 className="w-4 h-4 shrink-0" style={{ color: appearance.accentColor }} />
-                      <span>
-                        {isEn ? 'Cursor Settings (Desktop Only)' : 'إعدادات مؤشر الماوس (Cursor Settings — سطح المكتب فقط)'}
-                      </span>
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {isCustomCursorSupportedRuntime()
-                        ? isEn
-                          ? 'Active on desktop mouse environments · Automatically ignored on touch devices'
-                          : 'يعمل حصرياً عبر CSS على متصفحات وأجهزة سطح المكتب · مُتجاهَل تماماً على شاشات اللمس'
-                        : isEn
-                        ? 'Ignored automatically on touch / Android screens'
-                        : 'مُتجاهَل تلقائياً على شاشات اللمس والأندرويد'}
-                    </p>
-                  </div>
-
-                  {/* Custom Cursor ON/OFF Switch */}
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                      {appearance.cursorEnabled
-                        ? isEn
-                          ? 'Enabled'
-                          : 'مُفعّل'
-                        : isEn
-                        ? 'Disabled'
-                        : 'متوقف'}
-                    </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={appearance.cursorEnabled}
-                      data-testid="cursor-enabled-toggle"
-                      onClick={() => {
-                        const nextEnabled = !appearance.cursorEnabled;
-                        const nextStyle =
-                          nextEnabled && appearance.cursorStyle === 'system'
-                            ? 'ethereal-orb'
-                            : appearance.cursorStyle;
-                        onUpdateAppearance({
-                          cursorEnabled: nextEnabled,
-                          cursorStyle: nextStyle,
-                        });
-                        onNotify?.(
-                          isEn
-                            ? nextEnabled
-                              ? 'Custom desktop cursor enabled'
-                              : 'Switched back to standard system cursor'
-                            : nextEnabled
-                            ? 'تم تفعيل مؤشر الماوس المخصص لسطح المكتب'
-                            : 'تم إيقاف المؤشر المخصص والعودة لمؤشر النظام'
-                        );
-                      }}
-                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                        appearance.cursorEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                          appearance.cursorEnabled
-                            ? isRtl
-                              ? '-translate-x-5'
-                              : 'translate-x-5'
-                            : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {CUSTOM_CURSOR_OPTIONS.map((opt) => {
-                    const selected =
-                      opt.id === 'system'
-                        ? !appearance.cursorEnabled || appearance.cursorStyle === 'system'
-                        : appearance.cursorEnabled && appearance.cursorStyle === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        data-testid={`appearance-cursor-${opt.id}`}
-                        onClick={() => {
-                          onUpdateAppearance({
-                            cursorStyle: opt.id as CustomCursorStyle,
-                            cursorEnabled: opt.id !== 'system',
-                          });
-                          onNotify?.(
-                            isEn
-                              ? `Cursor style updated: ${opt.labelEn}`
-                              : `تم اختيار شكل المؤشر: ${opt.labelAr}`
-                          );
-                        }}
-                        className={`flex items-start gap-2.5 rounded-xl border p-2.5 min-h-[56px] text-start transition-all cursor-pointer ${
-                          selected
-                            ? 'bg-white/85 dark:bg-slate-800/90'
-                            : 'glass-subtle hover:border-slate-400/60'
-                        }`}
-                        style={
-                          selected
-                            ? { borderColor: appearance.accentColor, boxShadow: `0 0 0 1px ${appearance.accentColor}` }
-                            : undefined
-                        }
-                      >
-                        <span
-                          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border border-slate-200/70 dark:border-white/15 bg-slate-900/5 dark:bg-white/5"
-                          aria-hidden="true"
-                        >
-                          {opt.id === 'system' ? (
-                            <MousePointer2 className="w-3.5 h-3.5 text-slate-500" />
-                          ) : opt.id === 'precision-dot' ? (
-                            <span className="w-2.5 h-2.5 rounded-full ring-2 ring-blue-400/60 bg-blue-600" />
-                          ) : opt.id === 'soft-ring' ? (
-                            <span className="w-4 h-4 rounded-full border-2 border-emerald-500 bg-emerald-500/15" />
-                          ) : opt.id === 'wameed-mini' ? (
-                            <span className="w-3.5 h-4 rounded-b-full rounded-tr-full rotate-[-25deg] bg-sky-100 border-2 border-sky-500" />
-                          ) : (
-                            <span className="w-3.5 h-3.5 rounded-full bg-sky-500 ring-2 ring-sky-300/60" />
-                          )}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                            {isEn ? opt.labelEn : opt.labelAr}
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5">
-                            {isEn ? opt.descEn : opt.descAr}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
             </>
           ) : (
             <div className="space-y-3.5 text-xs" data-testid="settings-tools-panel">
@@ -870,37 +811,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 </p>
               </div>
 
-              <div data-testid="settings-templates-excel-group" className="flex flex-col gap-3">
-                {onOpenProgramCustomizer && (
-                  <button
-                    type="button"
-                    data-testid="settings-modal-program-customizer-btn"
-                    onClick={() => {
-                      onClose();
-                      onOpenProgramCustomizer();
-                    }}
-                    className="w-full rounded-2xl glass-subtle border border-violet-400/50 dark:border-violet-700/60 p-4 text-start hover:border-violet-500 transition-colors cursor-pointer flex items-start gap-3"
-                  >
-                    <div className="p-2.5 rounded-xl bg-violet-500/15 text-violet-700 dark:text-violet-300 shrink-0">
-                      <SlidersHorizontal className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-slate-900 dark:text-white">
-                        {isEn
-                          ? 'Program Name, Domain & Template'
-                          : 'تخصيص اسم البرنامج والمجال والقالب'}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                        {isEn
-                          ? 'Rename program, pick domain presets, smart-import Excel/JSON/described templates, or create from scratch'
-                          : 'تغيير اسم البرنامج والمجال، استيراد القالب الذكي (Excel/JSON/نص موصوف)، أو إنشاء قالب جديد من الصفر'}
-                      </div>
-                    </div>
-                  </button>
-                )}
-
-              </div>
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 
                 {onOpenDashboardLogin && (
@@ -909,7 +819,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                     data-testid="settings-modal-dashboard-login-btn"
                     data-dashboard-authenticated={String(isDashboardOwnerVerified)}
                     onClick={() => {
-                      onClose();
                       onOpenDashboardLogin();
                     }}
                     className={`rounded-2xl glass-subtle border p-4 text-start transition-colors cursor-pointer flex items-start gap-3 ${
@@ -972,7 +881,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                     type="button"
                     data-testid="settings-modal-open-alerts-backup-btn"
                     onClick={() => {
-                      onClose();
                       onOpenAlertsBackupSettings();
                     }}
                     className="rounded-2xl glass-subtle border border-slate-200/80 dark:border-white/15 p-4 text-start hover:border-sky-400 dark:hover:border-sky-500 transition-colors cursor-pointer flex items-start gap-3"
@@ -998,7 +906,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                     type="button"
                     data-testid="settings-modal-open-composio-btn"
                     onClick={() => {
-                      onClose();
                       onOpenComposio();
                     }}
                     className="rounded-2xl glass-subtle border border-sky-300/60 dark:border-sky-800/60 p-4 text-start hover:border-sky-400 transition-colors cursor-pointer flex items-start gap-3"
@@ -1025,7 +932,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                       type="button"
                       data-testid="settings-modal-open-data-lock-btn"
                       onClick={() => {
-                        onClose();
                         onOpenDataProtection();
                       }}
                       className="text-start flex items-start gap-3 cursor-pointer"
@@ -1062,7 +968,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         type="button"
                         data-testid="settings-modal-lock-now-btn"
                         onClick={() => {
-                          onClose();
                           onLockAppNow();
                         }}
                         className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-400/60 bg-amber-500/15 px-3 py-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-500/25 cursor-pointer"
@@ -1079,7 +984,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                     type="button"
                     data-testid="settings-modal-open-activity-log-btn"
                     onClick={() => {
-                      onClose();
                       onOpenActivityLog();
                     }}
                     className="rounded-2xl glass-subtle border border-slate-200/80 dark:border-white/15 p-4 text-start hover:border-emerald-400 transition-colors cursor-pointer flex items-start gap-3"

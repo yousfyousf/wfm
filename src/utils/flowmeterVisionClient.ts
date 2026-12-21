@@ -21,12 +21,21 @@ export interface FlowmeterOcrResponse {
 export async function extractFlowmeterReadingFromImage(params: {
   imageDataUrl: string;
   hintLocation?: string;
+  cloudConsent?: boolean;
 }): Promise<FlowmeterOcrResponse> {
+  if (params.cloudConsent !== true) {
+    return {
+      ok: false,
+      errorCode: 'CLOUD_OCR_CONSENT_REQUIRED',
+      error: 'تتطلب القراءة السحابية موافقة منفصلة على إرسال هذه الصورة.',
+    };
+  }
   await ensureOperatorSessionToken().catch(() => null);
   const endpoints = resolveApiEndpoints('/api/flowmeter/extract-reading');
   const bodyPayload = JSON.stringify({
     imageDataUrl: params.imageDataUrl,
     hintLocation: params.hintLocation || '',
+    cloudConsent: true,
   });
 
   let lastErrorResp: FlowmeterOcrResponse | null = null;

@@ -6,8 +6,8 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde_json::json;
 use wfm_github_updates::{
-    extract_semver_from_text, normalize_github_repo_slug, CheckParams, FetchResult,
-    GitHubUpdatesClient, GitHubUpdatesEnv, MockFetcher, UpdateStatus,
+    extract_semver_from_text, is_trusted_github_download_url, normalize_github_repo_slug,
+    CheckParams, FetchResult, GitHubUpdatesClient, GitHubUpdatesEnv, MockFetcher, UpdateStatus,
 };
 
 fn env(repo: Option<&str>, token: Option<&str>) -> GitHubUpdatesEnv {
@@ -288,6 +288,22 @@ fn rejects_untrusted_download_urls() {
     );
 }
 
+#[test]
+fn malformed_or_non_https_download_urls_are_rejected_without_panicking() {
+    for url in [
+        "not a URL",
+        "https://",
+        "http://github.com/yousfyousf/wfm/releases/download/v1/app.apk",
+        "https://evil.example.org/payload.exe",
+    ] {
+        assert!(!is_trusted_github_download_url(Some(url), "yousfyousf/wfm"));
+    }
+    assert!(is_trusted_github_download_url(
+        Some("https://github.com/yousfyousf/wfm/releases/download/v1/app.apk"),
+        "yousfyousf/wfm"
+    ));
+}
+
 // ---------------------------------------------------------------------------
 // 7: strictly match semver; avoid false update when latest-build is newer
 // ---------------------------------------------------------------------------
@@ -372,7 +388,7 @@ fn strict_semver_no_false_update() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn preview_selects_first_published_prerelease() {
+fn preview_selects_highest_complete_trusted_prerelease() {
     let requests = Arc::new(Mutex::new(Vec::<String>::new()));
     let captured = requests.clone();
     let client = client_of(env(Some("yousfyousf/wfm"), None), None, move |url, _h| {
@@ -392,8 +408,51 @@ fn preview_selects_first_published_prerelease() {
                         "draft":false,
                         "published_at":"2026-12-21T10:00:00Z",
                         "assets":[
-                            {"name":"BalaghatTracker-Setup-x64.exe", "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-build/app.exe"},
-                            {"name":"BalaghatTracker-Android.apk", "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-build/app.apk"}
+                            {"name":"BalaghatTracker-Setup-x64.exe", "size":100, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-build/app.exe"},
+                            {"name":"BalaghatTracker-Android.apk", "size":200, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-build/app.apk"}
+                        ]
+                    },
+                    {
+                        "tag_name":"preview-incomplete",
+                        "name":"Preview 9.9.9",
+                        "prerelease":true,
+                        "draft":false,
+                        "published_at":"2026-12-21T11:00:00Z",
+                        "assets":[
+                            {"name":"BalaghatTracker-Setup-x64.exe", "size":100, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-incomplete/app.exe"}
+                        ]
+                    },
+                    {
+                        "tag_name":"preview-zero-size",
+                        "name":"Preview 9.9.8",
+                        "prerelease":true,
+                        "draft":false,
+                        "published_at":"2026-12-21T11:10:00Z",
+                        "assets":[
+                            {"name":"BalaghatTracker-Setup-x64.exe", "size":0, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-zero-size/app.exe"},
+                            {"name":"BalaghatTracker-Android.apk", "size":200, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-zero-size/app.apk"}
+                        ]
+                    },
+                    {
+                        "tag_name":"preview-untrusted",
+                        "name":"Preview 9.9.7",
+                        "prerelease":true,
+                        "draft":false,
+                        "published_at":"2026-12-21T11:20:00Z",
+                        "assets":[
+                            {"name":"BalaghatTracker-Setup-x64.exe", "size":100, "browser_download_url":"https://evil.example.org/payload.exe"},
+                            {"name":"BalaghatTracker-Android.apk", "size":200, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-untrusted/app.apk"}
+                        ]
+                    },
+                    {
+                        "tag_name":"preview-newer",
+                        "name":"Preview 1.8.2",
+                        "prerelease":true,
+                        "draft":false,
+                        "published_at":"2026-12-21T10:30:00Z",
+                        "assets":[
+                            {"name":"BalaghatTracker-Setup-x64.exe", "size":300, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-newer/app.exe"},
+                            {"name":"BalaghatTracker-Android.apk", "size":400, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-newer/app.apk"}
                         ]
                     }
                 ])),
@@ -413,11 +472,11 @@ fn preview_selects_first_published_prerelease() {
     assert_eq!(res.status, UpdateStatus::Ok);
     assert_eq!(res.channel, "preview");
     assert!(res.is_prerelease);
-    assert_eq!(res.latest_version, "1.8.1");
+    assert_eq!(res.latest_version, "1.8.2");
     assert!(res.has_update);
-    assert_eq!(res.release_tag.as_deref(), Some("preview-build"));
-    assert!(res.exe_download_url.ends_with("/preview-build/app.exe"));
-    assert!(res.apk_download_url.ends_with("/preview-build/app.apk"));
+    assert_eq!(res.release_tag.as_deref(), Some("preview-newer"));
+    assert!(res.exe_download_url.ends_with("/preview-newer/app.exe"));
+    assert!(res.apk_download_url.ends_with("/preview-newer/app.apk"));
     let json_response = serde_json::to_value(&res).unwrap();
     assert_eq!(json_response["channel"], "preview");
     assert_eq!(json_response["isPrerelease"], true);
@@ -447,7 +506,17 @@ fn preview_without_release_has_no_stable_fallback_or_published_date() {
                 Some(json!([
                     {"tag_name":"v2.4.0", "prerelease":false, "draft":false, "published_at":"2026-12-20T12:00:00Z"},
                     {"tag_name":"preview-draft", "prerelease":true, "draft":true, "published_at":"2026-12-21T09:00:00Z"},
-                    {"tag_name":"preview-unpublished", "prerelease":true, "draft":false, "published_at":null}
+                    {"tag_name":"preview-unpublished", "prerelease":true, "draft":false, "published_at":null},
+                    {
+                        "tag_name":"preview-incomplete",
+                        "name":"Preview 2.4.1",
+                        "prerelease":true,
+                        "draft":false,
+                        "published_at":"2026-12-21T10:00:00Z",
+                        "assets":[
+                            {"name":"BalaghatTracker-Setup-x64.exe", "size":100, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-incomplete/app.exe"}
+                        ]
+                    }
                 ])),
             )
         } else {
@@ -494,12 +563,26 @@ fn preview_same_semver_with_newer_published_at_is_an_update() {
                 200,
                 Some(json!([
                     {
-                        "tag_name":"preview-build-18",
+                        "tag_name":"preview-build-18-old",
+                        "name":"Preview 3.2.1",
+                        "prerelease":true,
+                        "draft":false,
+                        "published_at":"2026-12-21T12:00:00Z",
+                        "assets":[
+                            {"name":"BalaghatTracker-Setup-x64.exe", "size":100, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-build-18-old/app.exe"},
+                            {"name":"BalaghatTracker-Android.apk", "size":200, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-build-18-old/app.apk"}
+                        ]
+                    },
+                    {
+                        "tag_name":"preview-build-18-new",
                         "name":"Preview 3.2.1",
                         "prerelease":true,
                         "draft":false,
                         "published_at":"2026-12-21T12:30:00Z",
-                        "assets":[]
+                        "assets":[
+                            {"name":"BalaghatTracker-Setup-x64.exe", "size":300, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-build-18-new/app.exe"},
+                            {"name":"BalaghatTracker-Android.apk", "size":400, "browser_download_url":"https://github.com/yousfyousf/wfm/releases/download/preview-build-18-new/app.apk"}
+                        ]
                     }
                 ])),
             )
@@ -518,5 +601,9 @@ fn preview_same_semver_with_newer_published_at_is_an_update() {
     assert_eq!(res.latest_version, "3.2.1");
     assert!(res.is_prerelease);
     assert!(res.has_update);
+    assert_eq!(res.release_tag.as_deref(), Some("preview-build-18-new"));
+    assert!(res
+        .exe_download_url
+        .ends_with("/preview-build-18-new/app.exe"));
     assert_eq!(res.published_at.as_deref(), Some("2026-12-21T12:30:00Z"));
 }

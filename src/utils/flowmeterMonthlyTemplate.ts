@@ -1,4 +1,5 @@
 import type { CodeTemplateDefinition, PublicSharedTemplate } from './templatesClient';
+import type { SupportedLanguage } from './i18n';
 
 export const FLOWMETER_MONTHLY_TEMPLATE_ID = 'builtin_flowmeter_monthly_quantities';
 export const FLOWMETER_MONTHLY_TEMPLATE_NAME = 'قراءة الفلوميتر + الكمية';
@@ -246,9 +247,10 @@ export interface FlowmeterSharedLastReading {
 }
 
 /**
- * آخر قراءة مسجلة على نفس الفلوميتر المشترك حتى تاريخ التسجيل: أحدث «بعد»
- * لأي مكان في نفس المجموعة (بما فيه المكان نفسه في يوم سابق، وباستثناء
- * قراءة نفس المكان في نفس اليوم عند تعديلها). تُستخدم لتعبئة «قبل» تلقائياً:
+ * آخر قراءة بتاريخ أسبق على نفس الفلوميتر المشترك: أحدث «بعد» لأي مكان
+ * في نفس المجموعة. وقت تعديل السجل لا يغيّر تاريخ القراءة الفعلي. إذا وُجدت
+ * قراءات مختلفة في أحدث يوم مشترك، فلا نختار بينها دون وقت قراءة محفوظ:
+ * تُستخدم لتعبئة «قبل» تلقائياً:
  * مثال أرينبه المرتفعة الأحد «بعد» تصبح «قبل» أرينبه المنخفضة الاثنين.
  */
 export function findSharedMeterLastReading(
@@ -265,25 +267,39 @@ export function findSharedMeterLastReading(
       .filter((r) => r.meter === 'shared' && r.meterGroup === target.meterGroup)
       .map((r) => r.name)
   );
-  let best: (FlowmeterSharedLastReading & { updatedAt: number }) | null = null;
+  let bestDate = '';
+  let sameDateReadings: FlowmeterSharedLastReading[] = [];
   for (const monthData of Object.values(dataByMonth || {})) {
     for (const name of groupNames) {
       for (const [date, entry] of Object.entries(monthData?.[name] || {})) {
         if (!entry || entry.after === null || !Number.isFinite(entry.after)) continue;
         if (date > formDate) continue;
         if (date === formDate && name === regionName) continue;
-        const updatedAt = entry.updatedAt ?? 0;
-        if (
-          !best ||
-          date > best.date ||
-          (date === best.date && updatedAt > best.updatedAt)
-        ) {
-          best = { region: name, date, after: entry.after, updatedAt };
+        if (date > bestDate) {
+          bestDate = date;
+          sameDateReadings = [{ region: name, date, after: entry.after }];
+        } else if (date === bestDate) {
+          sameDateReadings.push({ region: name, date, after: entry.after });
         }
       }
     }
   }
-  return best ? { region: best.region, date: best.date, after: best.after } : null;
+  if (sameDateReadings.length === 0) return null;
+  const distinctReadings = new Set(sameDateReadings.map((reading) => reading.after));
+  if (distinctReadings.size !== 1) return null;
+  return sameDateReadings.sort((a, b) => a.region.localeCompare(b.region, 'ar'))[0];
+}
+
+/** Update only a previously automatic (or blank) «قبل» value. */
+export function resolveAutomaticBeforeReading(
+  current: string,
+  previousAutomatic: string | null,
+  nextAutomatic: number | null,
+  editedManually: boolean
+): string {
+  if (editedManually) return current;
+  if (current.trim() !== '' && current !== previousAutomatic) return current;
+  return nextAutomatic === null ? '' : String(nextAutomatic);
 }
 
 export interface FlowmeterDayEntry {
@@ -701,6 +717,56 @@ export function validateFlowmeterReadingForm(
     else if (Number(raw) < 0) errors.push(`${label} لا يمكن أن تكون سالبة.`);
   }
   return errors;
+}
+
+/** Translate messages owned by the flowmeter template service; data labels/names remain untouched. */
+export function translateFlowmeterTemplateMessage(
+  message: string,
+  language: SupportedLanguage,
+): string {
+  if (language === 'ar') return message;
+  const exact: Record<string, string> = {
+    'اختر المنطقة/المدينة.': 'Select a location/city.',
+    'المنطقة المختارة غير موجودة في قائمة المناطق.': 'The selected location is not in the location list.',
+    'أدخل تاريخ القراءة.': 'Enter the reading date.',
+    'تاريخ القراءة غير صالح.': 'The reading date is invalid.',
+    'اختر تعديلاً واحداً على الأقل (قبل أو بعد أو الكمية).': 'Choose at least one change (Before, After, or Quantity).',
+    'لا توجد قراءات محددة موجودة للتعديل.': 'No selected readings are available to edit.',
+    'لا توجد أماكن محددة موجودة في القالب لحذفها.': 'No selected locations in the template can be deleted.',
+    'لا يمكن حذف كل الأماكن؛ يجب أن يبقى مكان واحد على الأقل في القالب.': 'All locations cannot be deleted; at least one must remain in the template.',
+    'لا توجد أماكن محددة موجودة في القالب.': 'No selected locations exist in the template.',
+    'اكتب اسم مجموعة الفلوميتر المشترك أولاً.': 'Enter the shared flowmeter group name first.',
+    'الملف ليس صورة.': 'The selected file is not an image.',
+    'تعذر معالجة الصورة.': 'Could not process the image.',
+    'الصورة كبيرة جداً حتى بعد الضغط؛ اختر صورة أصغر.': 'The image is still too large after compression. Choose a smaller image.',
+    'تعذر حفظ الصورة.': 'Could not save the image.',
+    'اختر أو اكتب اسم مجموعة الفلوميتر المشترك لهذا المكان.': 'Choose or enter the shared flowmeter group for this location.',
+  };
+  if (exact[message]) return exact[message];
+
+  let match = message.match(/^أدخل (قراءة قبل|قراءة بعد)\.$/);
+  if (match) return `Enter the ${match[1] === 'قراءة قبل' ? 'Before' : 'After'} reading.`;
+  match = message.match(/^(قراءة قبل|قراءة بعد) يجب أن تكون رقماً\.$/);
+  if (match) return `The ${match[1] === 'قراءة قبل' ? 'Before' : 'After'} reading must be a number.`;
+  match = message.match(/^(قراءة قبل|قراءة بعد) لا يمكن أن تكون سالبة\.$/);
+  if (match) return `The ${match[1] === 'قراءة قبل' ? 'Before' : 'After'} reading cannot be negative.`;
+  match = message.match(/^أدخل اسم المكان \(المنطقة أو المدينة\)\.$/);
+  if (match) return 'Enter a location name (region or city).';
+  match = message.match(/^الحد الأقصى (\d+) مكاناً في القالب\.$/);
+  if (match) return `The template limit is ${match[1]} locations.`;
+  match = message.match(/^المكان «(.+)» موجود بالفعل في القالب\.$/);
+  if (match) return `“${match[1]}” is already in the template.`;
+  match = message.match(/^قيمة «(قبل|بعد|الكمية)» يجب أن تكون رقماً\.$/);
+  if (match) return `The ${match[1] === 'قبل' ? 'Before' : match[1] === 'بعد' ? 'After' : 'Quantity'} value must be a number.`;
+  match = message.match(/^قيمة «(قبل|بعد|الكمية)» لا يمكن أن تكون سالبة\.$/);
+  if (match) return `The ${match[1] === 'قبل' ? 'Before' : match[1] === 'بعد' ? 'After' : 'Quantity'} value cannot be negative.`;
+  match = message.match(/^قراءة «(.+)» بتاريخ (\d{4}-\d{2}-\d{2}) بلا «قبل» فلا يمكن ضبط كميتها\.$/);
+  if (match) return `Reading for “${match[1]}” on ${match[2]} has no Before value, so its quantity cannot be set.`;
+  match = message.match(/^قراءة «(.+)» بتاريخ (\d{4}-\d{2}-\d{2}) بلا «بعد» فلا يمكن زيادة كميتها أو إنقاصها\.$/);
+  if (match) return `Reading for “${match[1]}” on ${match[2]} has no After value, so its quantity cannot be increased or decreased.`;
+  match = message.match(/^تعديل «(.+)» بتاريخ (\d{4}-\d{2}-\d{2}) يجعل القراءة سالبة\.$/);
+  if (match) return `Editing “${match[1]}” on ${match[2]} would make the reading negative.`;
+  return message;
 }
 
 export function upsertFlowmeterReading(

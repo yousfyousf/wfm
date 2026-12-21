@@ -72,6 +72,12 @@ import {
 } from '../utils/pinnedPostGuard';
 import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
 import {
+  countDashboardUserRows,
+  dashboardPhoneDigits,
+  filterDashboardUserRows,
+  getSyncOnlyDashboardUsers,
+} from '../utils/dashboardUserFilters';
+import {
   Bar,
   BarChart,
   CartesianGrid,
@@ -110,6 +116,12 @@ import {
   synchronizeDashboardClock,
 } from '../utils/dashboardClock';
 import { banDashboardUser, unbanDashboardUser } from '../utils/accessControl';
+import {
+  buildFullBackupRestoreCandidates,
+  restoreCandidateKindLabel,
+  selectionFromRestoreCandidates,
+  type RestoreCandidate,
+} from '../utils/fullBackupRestore';
 import {
   fetchOwnerDashboardTemplates,
   updateOwnerDashboardTemplate,
@@ -155,6 +167,7 @@ import {
   type ScopedProfanityRulesConfig,
 } from '../utils/profanityFilter';
 import { useLanguage } from '../utils/i18n';
+import { toProviderFacingError } from '../utils/providerError';
 import {
   loadNotifSoundEnabled,
   playCommunityNotificationChime,
@@ -170,15 +183,50 @@ import {
   extendDashboardSessionDuration,
   hydrateDashboardSessionVault,
   loadPersistedDashboardSession,
+  loadOwnerCredential,
+  loginDashboardWithPassword,
   logoutDashboardServerSession,
   purgeLegacyDashboardV1SessionOnly,
   requestDashboardOtpCode,
   savePersistedDashboardSession,
+  setOwnerDashboardPassword,
   subscribeDashboardSessionChanged,
   verifyDashboardOtpCode,
   type DashboardSessionStayDays,
 } from '../utils/dashboardAuth';
+import { DashboardRbacPanel } from './DashboardRbacPanel';
 import './OwnerDashboardView.css';
+
+type LocalHttpTransferMetrics = {
+  scope: string;
+  startedAt: string;
+  totals: {
+    requests: number;
+    requestBytes: number;
+    responseBytes: number;
+    unmeasuredRequestBytes: number;
+    unmeasuredResponseBytes: number;
+  };
+  byRoute: Record<string, {
+    requests: number;
+    requestBytes: number;
+    responseBytes: number;
+    unmeasuredRequestBytes: number;
+    unmeasuredResponseBytes: number;
+    statuses: Record<string, number>;
+  }>;
+};
+
+type DurableTransferMetrics = {
+  byCollection: Record<string, {
+    versionChecks: number;
+    payloadReads: number;
+    payloadBytes: number;
+    writes: number;
+    writeBytes: number;
+    casConflicts: number;
+  }>;
+};
 
 export interface UserWorkspaceSummaryItem {
   userKey: string;
@@ -229,6 +277,17 @@ interface OwnerDashboardViewProps {
   localDeviceReportsCount?: number;
   localDeviceActivityLogsCount?: number;
   localDeviceCustomColumnsCount?: number;
+}
+
+interface OwnerAiKeyMetadataItem {
+  id: string;
+  userName: string;
+  provider: string;
+  label: string;
+  model: string;
+  enabled: boolean;
+  addedAt: string;
+  last4: string;
 }
 
 // Session persistence & OWNER_EMAIL imported from ../utils/dashboardAuth
@@ -295,7 +354,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
 
   // Login form state
-  const [step, setStep] = useState<'email' | 'otp'>('email');
+  const [step, setStep] = useState<'password' | 'email' | 'otp' | 'set-password'>(() =>
+    loadOwnerCredential() ? 'password' : 'email'
+  );
   const [syncRequests, setSyncRequests] = useState<
     Array<{
       userKey: string;
@@ -324,8 +385,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     expiresAt: string;
   } | null>(null);
 
-  const [emailInput, setEmailInput] = useState('');
+  const [emailInput, setEmailInput] = useState(OWNER_EMAIL);
   const [otpCode, setOtpCode] = useState('');
+  const [ownerPasswordInput, setOwnerPasswordInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -333,15 +395,35 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   // Dashboard navigation & live data state
     const [activeView, setActiveView] = useState<
-      'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'backup' | 'security'
+      'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'backup' | 'security' | 'access'
     >('events');
-  const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table'>('all_events');
+  const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table' | 'archive'>('all_events');
   const [events, setEvents] = useState<TelemetryEventItem[]>([]);
   const [totalActions, setTotalActions] = useState(0);
   const [uniqueDevices, setUniqueDevices] = useState(0);
+  const [eventWindow, setEventWindow] = useState<{ source: 'sql' | 'local'; limit: number; hasMore: boolean } | null>(null);
+  const [archiveSearch, setArchiveSearch] = useState('');
+  const [archiveCategory, setArchiveCategory] = useState<ActionCategory>('ALL');
+  const [archiveFrom, setArchiveFrom] = useState('');
+  const [archiveTo, setArchiveTo] = useState('');
+  const [archiveSort, setArchiveSort] = useState<DashboardSortOption>('newest');
+  const [archiveData, setArchiveData] = useState<{
+    events: TelemetryEventItem[];
+    total: number;
+    page: number;
+    pageSize: number;
+    totalPages: number;
+    snapshotMaxId?: number;
+    source: 'sql' | 'local';
+    historyComplete: boolean;
+    notice?: string;
+  } | null>(null);
+  const [archiveBusy, setArchiveBusy] = useState<'load' | 'export' | null>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
   const [userWorkspaces, setUserWorkspaces] = useState<UserWorkspaceSummaryItem[]>([]);
   const [posts, setPosts] = useState<any[]>([]);
   const [chats, setChats] = useState<any[]>([]);
+  const [groups, setGroups] = useState<any[]>([]);
   const [postComments, setPostComments] = useState<any[]>([]);
 
   const allAggregatedReports = useMemo(() => {
@@ -498,7 +580,29 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [searchFilter, setSearchFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<ActionCategory>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; durableStorageReachable?: boolean; durableStorageError?: string | null; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { kind?: string; bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical'; egressEstimate?: { measured: boolean; freeTransferLimitBytes: number; estimatedFullDownloadBytes: number; fullDownloadsToLimit: number | null; level: string } } | null } | null>(null);
+  const [systemStatus, setSystemStatus] = useState<{
+    sqlConfigured?: boolean;
+    databaseUrlConfigured?: boolean;
+    durableStorageConfigured?: boolean;
+    durableStorageReachable?: boolean;
+    durableStorageError?: string | null;
+    persistenceWarning?: string | null;
+    emailConfigured?: boolean;
+    geminiConfigured?: boolean;
+    dashboardSecretConfigured?: boolean;
+    security?: DashboardSecurityStatus | null;
+    localHttpTransferMetrics?: LocalHttpTransferMetrics;
+    durableTransferMetrics?: DurableTransferMetrics | null;
+    dbUsage?: {
+      kind?: string;
+      bytes: number;
+      payloadBytes: number;
+      limitBytes: number;
+      percent: number;
+      level: 'ok' | 'notice' | 'warning' | 'critical';
+      egressEstimate?: { measured: boolean; freeTransferLimitBytes: number; estimatedFullDownloadBytes: number; fullDownloadsToLimit: number | null; level: string };
+    } | null;
+  } | null>(null);
   const [backupBusy, setBackupBusy] = useState<'download' | 'restore' | null>(null);
   // Security status loads independently of the big dashboard fetch:
   // gating it behind Promise.all of every endpoint left the page on
@@ -506,6 +610,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [securityStatus, setSecurityStatus] = useState<DashboardSecurityStatus | null>(null);
   const [securityLoadError, setSecurityLoadError] = useState<string | null>(null);
   const securityLoadInFlightRef = useRef(false);
+  const [ownerAiKeyMetadata, setOwnerAiKeyMetadata] = useState<OwnerAiKeyMetadataItem[] | null>(null);
+  const [ownerAiKeyMetadataError, setOwnerAiKeyMetadataError] = useState<string | null>(null);
+  const [ownerAiKeyMetadataLoading, setOwnerAiKeyMetadataLoading] = useState(false);
   const loadSecurityStatus = async () => {
     if (securityLoadInFlightRef.current) return;
     securityLoadInFlightRef.current = true;
@@ -526,8 +633,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       securityLoadInFlightRef.current = false;
     }
   };
+  const loadOwnerAiKeyMetadata = async () => {
+    setOwnerAiKeyMetadataLoading(true);
+    try {
+      const res = await getJsonFromBackendEndpoints<{
+        ok?: boolean;
+        keys?: OwnerAiKeyMetadataItem[];
+      }>('/api/dashboard/user-ai-keys', { headers: buildAuthHeaders(), timeoutMs: 15_000 });
+      if (res.ok && res.data?.ok && Array.isArray(res.data.keys)) {
+        setOwnerAiKeyMetadata(res.data.keys);
+        setOwnerAiKeyMetadataError(null);
+      } else {
+        setOwnerAiKeyMetadataError(toProviderFacingError(res.error, isEn ? 'Could not load key metadata.' : 'تعذر تحميل بيانات المفاتيح.', isEn));
+      }
+    } catch (err) {
+      setOwnerAiKeyMetadataError(toProviderFacingError(err, isEn ? 'Could not load key metadata.' : 'تعذر تحميل بيانات المفاتيح.', isEn));
+    } finally {
+      setOwnerAiKeyMetadataLoading(false);
+    }
+  };
   const [backupResult, setBackupResult] = useState<string | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement>(null);
+  const [restoreDraft, setRestoreDraft] = useState<{ backup: any; candidates: RestoreCandidate[] } | null>(null);
+  const [restoreSearch, setRestoreSearch] = useState('');
+  const [restoreSelectedKeys, setRestoreSelectedKeys] = useState<Set<string>>(new Set());
   const pinnedGuardInFlightRef = useRef(false);
 
   // Modal details / editing / deletion state
@@ -606,6 +735,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [directPullingKey, setDirectPullingKey] = useState<string | null>(null);
 
   const fetchInFlightRef = useRef(false);
+  const eventCursorRef = useRef<{ source: 'sql' | 'local'; value: number } | null>(null);
   const isModalOpenRef = useRef(false);
   const sessionTokenRef = useRef<string | null>(sessionToken);
   sessionTokenRef.current = sessionToken;
@@ -680,6 +810,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       try {
         await hydrateDashboardSessionVault();
         if (cancelled) return;
+        setStep((currentStep) => currentStep === 'email' || currentStep === 'password'
+          ? loadOwnerCredential() ? 'password' : 'email'
+          : currentStep);
         const persisted = loadPersistedOwnerSession();
         const res = await checkDashboardServerSession({
           tokenOverride: persisted?.token ?? null,
@@ -764,10 +897,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [resendCooldownSec]);
 
-  // Request OTP
+  // Owner OTP is reserved for first device enrollment or explicit owner recovery.
   const submitOtpRequest = async (cleanEmail: string) => {
-    if (!cleanEmail) {
-      setErrorMsg(isEn ? 'Please enter your email address.' : 'يرجى كتابة البريد الإلكتروني الخاص بك.');
+    if (cleanEmail.trim().toLowerCase() !== OWNER_EMAIL) {
+      setErrorMsg(isEn ? 'Owner OTP is available only for the owner account.' : 'رمز OTP متاح لحساب المالك فقط.');
       return;
     }
     setBusy(true);
@@ -780,12 +913,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         throw new Error(outcome.error || (isEn ? 'Could not send verification code.' : 'تعذر إرسال كود التحقق.'));
       }
 
-      setInfoMsg(
-        outcome.message ||
-          (isEn
-            ? 'Verification code sent to your email. Please check Inbox or Spam.'
-            : 'تم إرسال كود التحقق إلى بريدك الإلكتروني. يرجى مراجعة صندوق الوارد أو الرسائل غير المرغوب فيها.')
-      );
+      setInfoMsg(outcome.message || (isEn
+        ? 'Owner verification code requested for this device setup or password recovery.'
+        : 'طُلب رمز تحقق المالك لإعداد هذا الجهاز أو استعادة كلمة المرور.'));
       setStep('otp');
       setResendCooldownSec(45);
     } catch (err) {
@@ -829,19 +959,69 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         );
       }
 
-      setSessionExpiresAt(outcome.expiresAt || null);
       setOtpCode('');
-      setInfoMsg(null);
-      sessionTokenRef.current = outcome.token;
-      isAuthenticatedRef.current = true;
-      setIsOwnerSession(Boolean(outcome.isOwner));
-      setSessionToken(outcome.token);
-      setIsAuthenticated(true);
+      if (!outcome.isOwner || !outcome.token) {
+        throw new Error(isEn ? 'Only the owner can use Dashboard email OTP.' : 'رمز OTP بالبريد مخصص للمالك فقط.');
+      }
+      setOwnerPasswordInput('');
+      setStep('set-password');
+      setInfoMsg(isEn
+        ? 'Verification succeeded. Set a password now; future routine sign-ins on this device use the password.'
+        : 'تم التحقق. عيّن كلمة مرور الآن؛ سيكون الدخول المعتاد لهذا الجهاز بكلمة المرور.');
     } catch (err) {
       setInfoMsg(null);
       setErrorMsg(
         err instanceof Error ? err.message : isEn ? 'Failed to verify code.' : 'فشل التحقق من الكود.'
       );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOwnerPasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      const outcome = await loginDashboardWithPassword({ email: OWNER_EMAIL, password: ownerPasswordInput, stayDays: sessionStayDays });
+      if (!outcome.ok || !outcome.isOwner || !outcome.token) {
+        throw new Error(outcome.error || (isEn ? 'Owner email or password is incorrect.' : 'بريد المالك أو كلمة المرور غير صحيحة.'));
+      }
+      setSessionExpiresAt(outcome.expiresAt || null);
+      setOwnerPasswordInput('');
+      sessionTokenRef.current = outcome.token;
+      isAuthenticatedRef.current = true;
+      setIsOwnerSession(true);
+      setSessionToken(outcome.token);
+      setIsAuthenticated(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : isEn ? 'Owner password sign-in failed.' : 'تعذر دخول المالك بكلمة المرور.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSetOwnerPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const outcome = await setOwnerDashboardPassword(ownerPasswordInput);
+      if (!outcome.ok) throw new Error(outcome.error || (isEn ? 'Could not save owner password.' : 'تعذر حفظ كلمة مرور المالك.'));
+      const session = loadPersistedOwnerSession();
+      if (!session?.token) throw new Error(isEn ? 'Owner session is missing after password setup.' : 'جلسة المالك غير موجودة بعد تعيين كلمة المرور.');
+      setSessionExpiresAt(session.expiresAt || null);
+      setOwnerPasswordInput('');
+      sessionTokenRef.current = session.token;
+      isAuthenticatedRef.current = true;
+      setIsOwnerSession(true);
+      setSessionToken(session.token);
+      setIsAuthenticated(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : isEn ? 'Could not save owner password.' : 'تعذر حفظ كلمة مرور المالك.');
     } finally {
       setBusy(false);
     }
@@ -863,6 +1043,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setUserWorkspaces([]);
     setPosts([]);
     setChats([]);
+    setGroups([]);
     setPostComments([]);
     setSyncRequests([]);
     setTemplates([]);
@@ -873,8 +1054,35 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setTotalActions(0);
     setUniqueDevices(0);
     setSelectedEvent(null);
-    setStep('email');
+    setStep(loadOwnerCredential() ? 'password' : 'email');
     setErrorMsg(message);
+  };
+
+  const restoreArchivedChatMessage = async (messageId: string) => {
+    setModerationBusy(true);
+    const res = await postJsonToBackendEndpoints<{ ok: boolean; message?: any; error?: string }>(
+      `/api/dashboard/chats/${messageId}/restore`,
+      {},
+      { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+    );
+    setModerationBusy(false);
+    if (res.statusCode === 401) {
+      resetAuthToLoginGuard(isEn ? 'Session expired. Verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+      return;
+    }
+    if (!res.ok) {
+      showToast('error', res.error || (isEn ? 'Could not restore the message.' : 'تعذر استعادة الرسالة.'));
+      return;
+    }
+    setChats((prev) => prev.map((message) => {
+      if (message.id !== messageId) return message;
+      const { hiddenForEveryoneAt: _hiddenForEveryoneAt, hiddenByKey: _hiddenByKey, ...visibleMessage } = {
+        ...message,
+        ...(res.data?.message || {}),
+      };
+      return { ...visibleMessage, hiddenForMeBy: [] };
+    }));
+    showToast('success', isEn ? 'Message restored for participants.' : 'أُعيدت الرسالة إلى المشاركين.');
   };
 
   // Flush pending syncQueue events then fetch live Dashboard data
@@ -969,28 +1177,40 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       );
       return;
     }
+    const candidates = buildFullBackupRestoreCandidates(parsed);
+    setRestoreDraft({ backup: parsed, candidates });
+    setRestoreSearch('');
+    setRestoreSelectedKeys(new Set());
+  };
+
+  const handleConfirmFullBackupRestore = async () => {
+    if (backupBusy || !restoreDraft) return;
+    const selectedCandidates = restoreDraft.candidates.filter((candidate) => restoreSelectedKeys.has(candidate.key));
     const confirmed = window.confirm(
       isEn
-        ? 'Restore this backup with a safe merge? Current server data is not deleted; approvals, posts, comments, messages, notes and templates from the file are merged in (newer/safer record wins).'
-        : 'استعادة هذه النسخة بدمج آمن؟ لن تُحذف بيانات الخادم الحالية؛ ستُدمج الموافقات والمنشورات والتعليقات والرسائل والملاحظات والقوالب من الملف (الأحدث/الأأمن يكسب).'
+        ? `Restore this backup with a safe merge? ${selectedCandidates.length} item(s) are explicitly selected for recovery. All other deletion markers stay in place; newer server edits win.`
+        : `استعادة هذه النسخة بدمج آمن؟ تم تحديد ${selectedCandidates.length} عنصرًا للاستعادة المقصودة. ستظل علامات حذف العناصر الأخرى كما هي، والتعديلات الأحدث على الخادم لها الأولوية.`
     );
     if (!confirmed) return;
     setBackupBusy('restore');
     setBackupResult(null);
     try {
+      const restoreSelection = selectionFromRestoreCandidates(selectedCandidates);
       const res = await postJsonToBackendEndpoints<any>(
         '/api/dashboard/full-backup/restore',
-        { backup: parsed },
+        { backup: restoreDraft.backup, restoreSelection },
         { headers: buildAuthHeaders(), timeoutMs: 60_000 }
       );
       if (res.ok && res.data?.ok) {
         const c = res.data.counts || {};
         setBackupResult(
-          (isEn
-            ? `Restore merged: ${c.userApprovals ?? 0} sync approvals, ${c.posts ?? 0} posts, ${c.comments ?? 0} comments, ${c.chats ?? 0} messages, ${c.templates ?? 0} templates now on the server.`
-            : `تم الدمج بنجاح: أصبح على الخادم ${c.userApprovals ?? 0} موافقة مزامنة، ${c.posts ?? 0} منشور، ${c.comments ?? 0} تعليق، ${c.chats ?? 0} رسالة، ${c.templates ?? 0} قالب.`) +
+        (isEn
+          ? `Restore merged: ${c.userApprovals ?? 0} sync approvals, ${c.posts ?? 0} posts, ${c.comments ?? 0} comments, ${c.chats ?? 0} messages, ${c.templates ?? 0} templates, ${c.userAiKeys ?? 0} AI keys. Explicit recovery choices: ${res.data.explicitRestoreSelections ?? 0}.`
+          : `تم الدمج: ${c.userApprovals ?? 0} موافقة مزامنة، ${c.posts ?? 0} منشور، ${c.comments ?? 0} تعليق، ${c.chats ?? 0} رسالة، ${c.templates ?? 0} قالب، ${c.userAiKeys ?? 0} مفتاح AI. اختيارات الاستعادة الصريحة: ${res.data.explicitRestoreSelections ?? 0}.`) +
             (res.data.persistenceWarning ? ` ⚠ ${res.data.persistenceWarning}` : '')
         );
+        setRestoreDraft(null);
+        setRestoreSelectedKeys(new Set());
         void fetchDashboardData(sessionTokenRef.current, { forceAuth: true });
       } else {
         showToast('error', res.error || res.data?.error || (isEn ? 'Restore failed.' : 'تعذرت الاستعادة.'));
@@ -1037,6 +1257,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         templatesOutcome,
         postsOutcome,
         chatsOutcome,
+        groupsOutcome,
         commentsOutcome,
         syncRequestsOutcome,
         profanityOutcome,
@@ -1047,8 +1268,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           events?: TelemetryEventItem[];
           totalActionsCount?: number;
           uniqueDevicesCount?: number;
+          isDelta?: boolean;
+          cursorSource?: 'sql' | 'local';
+          nextCursor?: number;
+          hasMore?: boolean;
+          source?: 'sql' | 'local';
+          eventWindowLimit?: number;
           error?: string;
-        }>('/api/dashboard/data', {
+        }>(eventCursorRef.current
+          ? `/api/dashboard/data?after=${eventCursorRef.current.value}&cursorSource=${eventCursorRef.current.source}`
+          : '/api/dashboard/data', {
           headers: authHeaders,
           timeoutMs: 30_000,
         }),
@@ -1074,6 +1303,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           messages?: any[];
           error?: string;
         }>('/api/dashboard/chats', {
+          headers: authHeaders,
+          timeoutMs: 20_000,
+        }),
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          groups?: any[];
+          error?: string;
+        }>('/api/dashboard/groups', {
           headers: authHeaders,
           timeoutMs: 20_000,
         }),
@@ -1117,7 +1354,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
-        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; durableStorageReachable?: boolean; durableStorageError?: string | null; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { kind?: string; bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical'; egressEstimate?: { measured: boolean; freeTransferLimitBytes: number; estimatedFullDownloadBytes: number; fullDownloadsToLimit: number | null; level: string } } | null }>('/api/dashboard/system-status', {
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          sqlConfigured?: boolean;
+          databaseUrlConfigured?: boolean;
+          durableStorageConfigured?: boolean;
+          durableStorageReachable?: boolean;
+          durableStorageError?: string | null;
+          persistenceWarning?: string | null;
+          emailConfigured?: boolean;
+          geminiConfigured?: boolean;
+          dashboardSecretConfigured?: boolean;
+          security?: DashboardSecurityStatus | null;
+          localHttpTransferMetrics?: LocalHttpTransferMetrics;
+          durableTransferMetrics?: DurableTransferMetrics | null;
+          dbUsage?: {
+            kind?: string;
+            bytes: number;
+            payloadBytes: number;
+            limitBytes: number;
+            percent: number;
+            level: 'ok' | 'notice' | 'warning' | 'critical';
+            egressEstimate?: { measured: boolean; freeTransferLimitBytes: number; estimatedFullDownloadBytes: number; fullDownloadsToLimit: number | null; level: string };
+          } | null;
+        }>('/api/dashboard/system-status', {
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
@@ -1139,9 +1399,34 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
       if (outcome.ok && outcome.data && Array.isArray(outcome.data.events)) {
         const nextEvents = outcome.data.events;
-        setEvents(nextEvents);
-        setTotalActions(outcome.data.totalActionsCount ?? nextEvents.length);
-        setUniqueDevices(outcome.data.uniqueDevicesCount ?? 0);
+        if (outcome.data.isDelta) {
+          setEvents((current) => {
+            const byId = new Map(current.map((event) => [
+              event.sqlRowId ? `sql_${event.sqlRowId}` : String(event.eventId || event.id),
+              event,
+            ]));
+            for (const event of nextEvents) {
+              const key = event.sqlRowId ? `sql_${event.sqlRowId}` : String(event.eventId || event.id);
+              byId.set(key, event);
+            }
+            return Array.from(byId.values())
+              .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime() ||
+                String(b.sqlRowId || b.id).localeCompare(String(a.sqlRowId || a.id)))
+              .slice(0, 300);
+          });
+        } else {
+          setEvents(nextEvents);
+          setTotalActions(outcome.data.totalActionsCount ?? nextEvents.length);
+          setUniqueDevices(outcome.data.uniqueDevicesCount ?? 0);
+          setEventWindow({
+            source: outcome.data.source || 'local',
+            limit: outcome.data.eventWindowLimit || (outcome.data.source === 'sql' ? 200 : 300),
+            hasMore: Boolean(outcome.data.hasMore),
+          });
+        }
+        if (outcome.data.cursorSource && Number.isSafeInteger(outcome.data.nextCursor)) {
+          eventCursorRef.current = { source: outcome.data.cursorSource, value: outcome.data.nextCursor! };
+        }
         setLastUpdated(new Date());
 
         // Keep selectedEvent synced when modal is open in read mode
@@ -1197,6 +1482,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           }
         }
         setChats(nextChats);
+      }
+      if (groupsOutcome?.ok && Array.isArray(groupsOutcome.data?.groups)) {
+        setGroups(groupsOutcome.data.groups);
       }
       if (commentsOutcome?.ok && Array.isArray(commentsOutcome.data?.comments)) {
         setPostComments(commentsOutcome.data.comments);
@@ -1390,6 +1678,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setUserWorkspaces([]);
     setPosts([]);
     setChats([]);
+    setGroups([]);
     setPostComments([]);
     setSyncRequests([]);
     setTemplates([]);
@@ -1402,7 +1691,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setSelectedEvent(null);
     setIsEditMode(false);
     setEditDraft(null);
-    setStep('email');
+    setStep(loadOwnerCredential() ? 'password' : 'email');
     setOtpCode('');
     setInfoMsg(null);
     setErrorMsg(null);
@@ -1417,51 +1706,41 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     return Array.from(set);
   }, [userWorkspaces, isEn]);
 
-  const userCounts = useMemo(() => {
-    let banned = 0;
-    let active = 0;
-    for (const u of userWorkspaces) {
-      if (u.isBanned) banned += 1;
-      else active += 1;
-    }
-    return { all: userWorkspaces.length, active, banned };
-  }, [userWorkspaces]);
-
-  const filteredUsers = useMemo(() => {
-    const q = userSearchFilter.trim().toLowerCase();
-    return userWorkspaces.filter((u) => {
-      if (userStatusFilter === 'active' && u.isBanned) return false;
-      if (userStatusFilter === 'banned' && !u.isBanned) return false;
-      const prog = (u.programName || '').trim() || (isEn ? 'Tracking System' : 'نظام المتابعة');
-      if (userProgramFilter !== 'ALL' && prog !== userProgramFilter) return false;
-      if (!q) return true;
-      return (
-        (u.operatorName || '').toLowerCase().includes(q) ||
-        (u.operatorPhone || '').toLowerCase().includes(q) ||
-        (u.deviceId || '').toLowerCase().includes(q) ||
-        (u.userKey || '').toLowerCase().includes(q) ||
-        prog.toLowerCase().includes(q)
-      );
-    });
-  }, [userWorkspaces, userSearchFilter, userStatusFilter, userProgramFilter, isEn]);
-
   // ONE merged user list (Youssef 2026-12-18): sync identity + workspace
   // data live on the same card; matching by userKey or phone digits.
-  const phoneDigits = (v?: string) => String(v || '').replace(/\D/g, '').slice(-9);
+  const syncOnlyUsers = useMemo(
+    () => getSyncOnlyDashboardUsers(syncRequests, userWorkspaces),
+    [syncRequests, userWorkspaces]
+  );
+  const defaultUserProgram = isEn ? 'Tracking System' : 'نظام المتابعة';
+  const userCounts = useMemo(
+    () => countDashboardUserRows(userWorkspaces, syncOnlyUsers),
+    [userWorkspaces, syncOnlyUsers]
+  );
+  const filteredUsers = useMemo(
+    () => filterDashboardUserRows(userWorkspaces, {
+      search: userSearchFilter,
+      status: userStatusFilter,
+      program: userProgramFilter,
+      defaultProgram: defaultUserProgram,
+    }),
+    [userWorkspaces, userSearchFilter, userStatusFilter, userProgramFilter, defaultUserProgram]
+  );
+  const filteredSyncOnlyUsers = useMemo(
+    () => filterDashboardUserRows(syncOnlyUsers, {
+      search: userSearchFilter,
+      status: userStatusFilter,
+      program: userProgramFilter,
+      defaultProgram: defaultUserProgram,
+    }),
+    [syncOnlyUsers, userSearchFilter, userStatusFilter, userProgramFilter, defaultUserProgram]
+  );
   const matchSyncRequest = (u: UserWorkspaceSummaryItem) =>
     syncRequests.find(
       (r) =>
         r.userKey === u.userKey ||
-        (phoneDigits(r.operatorPhone) && phoneDigits(r.operatorPhone) === phoneDigits(u.operatorPhone))
+        (dashboardPhoneDigits(r.operatorPhone) && dashboardPhoneDigits(r.operatorPhone) === dashboardPhoneDigits(u.operatorPhone))
     );
-  const syncOnlyUsers = syncRequests.filter(
-    (r) =>
-      !userWorkspaces.some(
-        (u) =>
-          u.userKey === r.userKey ||
-          (phoneDigits(r.operatorPhone) && phoneDigits(r.operatorPhone) === phoneDigits(u.operatorPhone))
-      )
-  );
 
   const renderSyncControls = (reqItem: (typeof syncRequests)[number]) => (
     <div className="space-y-2" data-testid={`sync-controls-${reqItem.userKey}`}>
@@ -1882,7 +2161,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         purgeLegacyClientSessionStorage();
         setSessionToken(null);
         setIsAuthenticated(false);
-        setStep('email');
+        setStep(loadOwnerCredential() ? 'password' : 'email');
         setErrorMsg(
           isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
         );
@@ -2477,7 +2756,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         purgeLegacyClientSessionStorage();
         setSessionToken(null);
         setIsAuthenticated(false);
-        setStep('email');
+        setStep(loadOwnerCredential() ? 'password' : 'email');
         setErrorMsg(
           isEn
             ? 'Session ended. Please verify via email.'
@@ -2692,6 +2971,93 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       'info',
       isEn ? 'Cleared all filters and reset sorting to newest.' : 'تم مسح جميع الفلاتر وإعادة الترتيب للأحدث.'
     );
+  };
+
+  const requestArchivePage = async (
+    page: number,
+    snapshotMaxId?: number
+  ): Promise<NonNullable<typeof archiveData> | null> => {
+    const token = sessionTokenRef.current;
+    if (!token) return null;
+    const params = new URLSearchParams({
+      search: archiveSearch.trim(),
+      category: archiveCategory,
+      sort: archiveSort,
+      page: String(page),
+      pageSize: '50',
+    });
+    if (archiveFrom) {
+      const fromDate = new Date(archiveFrom);
+      if (Number.isFinite(fromDate.getTime())) params.set('from', fromDate.toISOString());
+    }
+    if (archiveTo) {
+      const toDate = new Date(archiveTo);
+      if (Number.isFinite(toDate.getTime())) params.set('to', toDate.toISOString());
+    }
+    if (snapshotMaxId !== undefined) params.set('snapshotMaxId', String(snapshotMaxId));
+    const result = await getJsonFromBackendEndpoints<NonNullable<typeof archiveData> & { ok?: boolean; error?: string }>(
+      `/api/dashboard/events/archive?${params.toString()}`,
+      { headers: buildAuthHeaders(token), timeoutMs: 30_000 }
+    );
+    if (!result.ok || !result.data || !Array.isArray(result.data.events)) {
+      throw new Error(result.data?.error || result.error || (isEn ? 'Could not load event archive.' : 'تعذر تحميل أرشيف الأحداث.'));
+    }
+    return result.data;
+  };
+
+  const loadArchivePage = async (page: number, snapshotMaxId?: number) => {
+    if (archiveBusy) return;
+    setArchiveBusy('load');
+    setArchiveError(null);
+    try {
+      const result = await requestArchivePage(page, snapshotMaxId);
+      if (result) {
+        if (snapshotMaxId !== undefined && result.snapshotMaxId !== snapshotMaxId) {
+          throw new Error(isEn ? 'The archive snapshot expired or changed; search again to start a new snapshot.' : 'انتهت لقطة الأرشيف أو تغيّرت؛ أعد البحث لبدء لقطة جديدة.');
+        }
+        if (page > 1 && archiveData && result.source !== archiveData.source) {
+          throw new Error(isEn ? 'The archive source changed; search again before continuing.' : 'تغيّر مصدر الأرشيف؛ أعد البحث قبل المتابعة.');
+        }
+        setArchiveData(result);
+      }
+    } catch (err) {
+      setArchiveError(err instanceof Error ? err.message : (isEn ? 'Could not load event archive.' : 'تعذر تحميل أرشيف الأحداث.'));
+    } finally {
+      setArchiveBusy(null);
+    }
+  };
+
+  const exportArchive = async () => {
+    if (archiveBusy) return;
+    setArchiveBusy('export');
+    setArchiveError(null);
+    try {
+      const first = await requestArchivePage(1);
+      if (!first) return;
+      const all = [...first.events];
+      for (let page = 2; page <= first.totalPages; page += 1) {
+        const next = await requestArchivePage(page, first.snapshotMaxId);
+        if (!next || next.source !== first.source || next.snapshotMaxId !== first.snapshotMaxId) {
+          throw new Error(isEn ? 'Archive snapshot changed or expired; export stopped before creating a partial file.' : 'تغيّرت لقطة الأرشيف أو انتهت؛ أُوقف التصدير قبل إنشاء ملف جزئي.');
+        }
+        all.push(...next.events);
+      }
+      if (all.length !== first.total) {
+        throw new Error(isEn ? `Export incomplete: retrieved ${all.length} of ${first.total} rows.` : `التصدير غير مكتمل: جُلب ${all.length} من أصل ${first.total} سجلًا.`);
+      }
+      const blob = createTelemetryEventsCsvBlob(toTelemetryExportItems(all), isEn);
+      triggerBlobDownload(blob, `wfm_event_archive_${new Date().toISOString().slice(0, 10)}.csv`);
+      showToast(
+        first.historyComplete ? 'success' : 'info',
+        first.historyComplete
+          ? (isEn ? `Exported all ${all.length} matching archive events.` : `تم تصدير جميع ${all.length} حركة مطابقة من الأرشيف.`)
+          : (isEn ? `Exported ${all.length} local events; the local archive is limited to 300.` : `تم تصدير ${all.length} حدث محلي؛ الأرشيف المحلي محدود بأحدث 300 حدث.`)
+      );
+    } catch (err) {
+      setArchiveError(err instanceof Error ? err.message : (isEn ? 'Could not export archive.' : 'تعذر تصدير الأرشيف.'));
+    } finally {
+      setArchiveBusy(null);
+    }
   };
 
   const handleQuickCopy = async (text: string, label: string, keyId: string) => {
@@ -2928,7 +3294,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         purgeLegacyClientSessionStorage();
         setSessionToken(null);
         setIsAuthenticated(false);
-        setStep('email');
+        setStep(loadOwnerCredential() ? 'password' : 'email');
         setErrorMsg(
           isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
         );
@@ -2984,7 +3350,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         purgeLegacyClientSessionStorage();
         setSessionToken(null);
         setIsAuthenticated(false);
-        setStep('email');
+        setStep(loadOwnerCredential() ? 'password' : 'email');
         setErrorMsg(
           isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
         );
@@ -3175,7 +3541,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 type="button"
                 data-testid="dashboard-lang-toggle-btn"
                 onClick={toggleLanguage}
-                title={isEn ? 'Switch to Arabic (العربية)' : 'Switch to English'}
+                title={isEn ? 'Switch to Arabic' : 'التبديل إلى الإنجليزية'}
+                aria-label={isEn ? 'Switch to Arabic' : 'التبديل إلى الإنجليزية'}
                 className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl glass-subtle text-xs font-bold text-slate-700 dark:text-slate-200 hover:opacity-90 transition-colors cursor-pointer"
               >
                 <Languages className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
@@ -3214,8 +3581,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 text-center mb-4 leading-relaxed">
             {isEn
-              ? 'Email verification is required before viewing operations data. Enter the authorized email to send an OTP.'
-              : 'التحقق عبر البريد الإلكتروني مطلوب قبل عرض أي بيانات أو حركات. أدخل البريد المعتمد لإرسال كود التفعيل (OTP).'}
+              ? 'Routine owner sign-in uses the password. Email OTP is only for first setup on a device or explicit owner password recovery.'
+              : 'الدخول المعتاد للمالك بكلمة المرور. يُستخدم OTP بالبريد لإعداد الجهاز أول مرة أو لاستعادة كلمة مرور المالك فقط.'}
           </p>
 
           {errorMsg && (
@@ -3238,164 +3605,92 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </div>
           )}
 
-          {step === 'email' ? (
-            <form onSubmit={handleRequestOtp} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="owner-dashboard-email"
-                  className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  {isEn ? 'Owner Email Address' : 'البريد الإلكتروني للمالك'}
-                </label>
-                <div className="relative">
-                  <span
-                    className={`absolute inset-y-0 flex items-center pointer-events-none text-slate-400 ${
-                      isRtl ? 'right-0 pr-3.5' : 'left-0 pl-3.5'
-                    }`}
-                  >
-                    <Mail className="w-4 h-4" />
-                  </span>
-                  <input
-                    id="owner-dashboard-email"
-                    type="email"
-                    inputMode="email"
-                    autoComplete="email"
-                    required
-                    dir="ltr"
-                    value={emailInput}
-                    onChange={(e) => {
-                      setEmailInput(e.target.value);
-                      if (errorMsg) setErrorMsg(null);
-                    }}
-                    placeholder="name@example.com"
-                    className={`w-full min-h-[44px] rounded-xl glass-subtle py-2.5 text-base sm:text-sm text-left text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none ${
-                      isRtl ? 'pr-10 pl-3.5' : 'pl-10 pr-3.5'
-                    }`}
-                  />
-                </div>
+          {step === 'password' ? (
+            <form onSubmit={handleOwnerPasswordLogin} className="space-y-4" data-testid="owner-password-login-form">
+              <div className="rounded-xl glass-subtle p-3 text-xs text-slate-700 dark:text-slate-300" dir="ltr">
+                {OWNER_EMAIL}
               </div>
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="accent-btn w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl active:scale-[0.99] text-white font-bold px-4 py-2.5 text-sm transition-all disabled:opacity-50 shadow-md"
-              >
-                {busy ? (
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                ) : (
-                  <ArrowRight className={`w-4 h-4 ${isEn ? '' : 'rotate-180'}`} />
-                )}
-                <span>{isEn ? 'Send Verification Code (OTP)' : 'إرسال كود التحقق (OTP)'}</span>
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleVerifyOtp} className="space-y-4">
-              <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 glass-subtle p-3 rounded-xl flex flex-wrap items-center justify-between gap-2">
-                <span className="truncate font-mono text-xs" dir="ltr">
-                  {emailInput.trim().toLowerCase()}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStep('email');
-                    setErrorMsg(null);
-                    setInfoMsg(null);
-                  }}
-                  className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline py-1 px-2"
-                >
-                  {isEn ? 'Change Email' : 'تغيير البريد'}
-                </button>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="owner-dashboard-otp"
-                  className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  {isEn ? '6-Digit Verification Code' : 'كود التحقق المكون من 6 أرقام'}
-                </label>
-                <div className="relative">
-                  <span
-                    className={`absolute inset-y-0 flex items-center pointer-events-none text-slate-400 ${
-                      isRtl ? 'right-0 pr-3.5' : 'left-0 pl-3.5'
-                    }`}
-                  >
-                    <KeyRound className="w-4 h-4" />
-                  </span>
-                  <input
-                    id="owner-dashboard-otp"
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    autoComplete="one-time-code"
-                    required
-                    maxLength={6}
-                    dir="ltr"
-                    value={otpCode}
-                    onChange={(e) => {
-                      setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
-                      if (errorMsg) setErrorMsg(null);
-                    }}
-                    placeholder="••••••"
-                    className={`w-full min-h-[48px] rounded-xl glass-subtle py-2.5 text-lg font-mono tabular-nums tracking-[0.3em] text-center text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none ${
-                      isRtl ? 'pr-10 pl-4' : 'pl-10 pr-4'
-                    }`}
-                  />
-                </div>
-              </div>
-
+              <label htmlFor="owner-dashboard-password" className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300">
+                {isEn ? 'Owner password' : 'كلمة مرور المالك'}
+              </label>
+              <input
+                id="owner-dashboard-password"
+                data-testid="owner-dashboard-password-input"
+                type="password"
+                required
+                minLength={6}
+                maxLength={128}
+                autoComplete="current-password"
+                dir="ltr"
+                value={ownerPasswordInput}
+                onChange={(event) => setOwnerPasswordInput(event.target.value)}
+                className="w-full min-h-[44px] rounded-xl glass-subtle px-3.5 py-2.5 text-sm text-left text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+              />
               <div className="rounded-xl glass-subtle p-3 space-y-2">
-                <label
-                  htmlFor="owner-otp-stay-days"
-                  className="block text-[11px] font-bold text-slate-700 dark:text-slate-200"
-                >
-                  {isEn ? 'Keep Dashboard Signed In For' : 'مدة بقاء جلسة الداشبورد مفتوحة تلقائياً'}
-                </label>
-                <select
-                  id="owner-otp-stay-days"
-                  data-testid="owner-otp-stay-days"
-                  value={sessionStayDays}
-                  onChange={(e) => setSessionStayDays(Number(e.target.value) as DashboardSessionStayDays)}
-                  className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-                >
+                <label htmlFor="owner-password-stay-days" className="block text-[11px] font-bold text-slate-700 dark:text-slate-200">{isEn ? 'Keep Dashboard Signed In For' : 'مدة بقاء جلسة الداشبورد مفتوحة تلقائياً'}</label>
+                <select id="owner-password-stay-days" value={sessionStayDays} onChange={(event) => setSessionStayDays(Number(event.target.value) as DashboardSessionStayDays)} className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
                   <option value={7}>{isEn ? '7 Days (Recommended)' : '7 أيام متواصلة (موصى به)'}</option>
                   <option value={4}>{isEn ? '4 Days' : '4 أيام متواصلة'}</option>
                   <option value={30}>{isEn ? '30 Days' : '30 يوماً متواصلة'}</option>
                   <option value={0}>{isEn ? 'Continuous (Until Manual Sign Out)' : 'مفتوحة باستمرار (حتى تسجيل الخروج)'}</option>
                 </select>
               </div>
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="accent-btn flex-1 min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl active:scale-[0.99] text-white font-bold px-4 py-2.5 text-sm transition-all disabled:opacity-50"
-                >
-                  {busy ? (
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4" />
-                  )}
-                  <span>{isEn ? 'Verify & Open Dashboard' : 'تحقق وفتح الداشبورد'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || resendCooldownSec > 0}
-                  onClick={() => void submitOtpRequest(emailInput.trim().toLowerCase())}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-90 transition-colors disabled:opacity-50"
-                >
-                  <RotateCw className="w-3.5 h-3.5" />
-                  <span>
-                    {resendCooldownSec > 0
-                      ? isEn
-                        ? `Resend (${resendCooldownSec}s)`
-                        : `إعادة الإرسال (${resendCooldownSec}ث)`
-                      : isEn
-                      ? 'Resend Code'
-                      : 'إعادة إرسال الكود'}
-                  </span>
-                </button>
+              <button type="submit" disabled={busy} data-testid="owner-dashboard-password-login-btn" className="accent-btn w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl text-white font-bold px-4 py-2.5 text-sm disabled:opacity-50">
+                {busy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                <span>{isEn ? 'Sign in with password' : 'الدخول بكلمة المرور'}</span>
+              </button>
+              <button type="button" data-testid="owner-dashboard-otp-setup-btn" onClick={() => { setStep('email'); setErrorMsg(null); setInfoMsg(null); }} className="w-full text-start text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">
+                {isEn ? 'First-time device setup or owner password recovery with OTP' : 'إعداد جهاز المالك أول مرة أو استعادة كلمة مروره عبر OTP'}
+              </button>
+            </form>
+          ) : step === 'email' ? (
+            <form onSubmit={handleRequestOtp} className="space-y-4" data-testid="owner-dashboard-otp-request-form">
+              <p className="text-xs text-slate-600 dark:text-slate-300">{isEn ? 'This one-time email code is for the owner only. After verifying, set a password for this device.' : 'رمز البريد لمرة واحدة خاص بالمالك. بعد التحقق، عيّن كلمة مرور لهذا الجهاز.'}</p>
+              <div>
+                <label htmlFor="owner-dashboard-email" className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">{isEn ? 'Owner Email Address' : 'البريد الإلكتروني للمالك'}</label>
+                <div className="relative">
+                  <span className={`absolute inset-y-0 flex items-center pointer-events-none text-slate-400 ${isRtl ? 'right-0 pr-3.5' : 'left-0 pl-3.5'}`}><Mail className="w-4 h-4" /></span>
+                  <input id="owner-dashboard-email" data-testid="owner-dashboard-email-input" type="email" readOnly required dir="ltr" value={OWNER_EMAIL} className={`w-full min-h-[44px] rounded-xl glass-subtle py-2.5 text-base sm:text-sm text-left text-slate-900 dark:text-white ${isRtl ? 'pr-10 pl-3.5' : 'pl-10 pr-3.5'}`} />
+                </div>
               </div>
+              <button type="submit" disabled={busy} data-testid="owner-dashboard-send-otp-btn" className="accent-btn w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl text-white font-bold px-4 py-2.5 text-sm disabled:opacity-50">
+                {busy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ArrowRight className={`w-4 h-4 ${isEn ? '' : 'rotate-180'}`} />}
+                <span>{isEn ? 'Send owner verification code' : 'إرسال رمز تحقق المالك'}</span>
+              </button>
+              <button type="button" onClick={() => { setStep('password'); setErrorMsg(null); setInfoMsg(null); }} className="w-full text-start text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">
+                {isEn ? 'Back to owner password sign-in' : 'العودة إلى دخول المالك بكلمة المرور'}
+              </button>
+            </form>
+          ) : step === 'otp' ? (
+            <form onSubmit={handleVerifyOtp} className="space-y-4" data-testid="owner-dashboard-otp-verify-form">
+              <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 glass-subtle p-3 rounded-xl flex flex-wrap items-center justify-between gap-2">
+                <span className="truncate font-mono text-xs" dir="ltr">{OWNER_EMAIL}</span>
+                <button type="button" onClick={() => { setStep('email'); setErrorMsg(null); setInfoMsg(null); }} className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline py-1 px-2">{isEn ? 'Back' : 'رجوع'}</button>
+              </div>
+              <div>
+                <label htmlFor="owner-dashboard-otp" className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">{isEn ? '6-Digit Owner Verification Code' : 'رمز تحقق المالك المكوّن من 6 أرقام'}</label>
+                <div className="relative">
+                  <span className={`absolute inset-y-0 flex items-center pointer-events-none text-slate-400 ${isRtl ? 'right-0 pr-3.5' : 'left-0 pl-3.5'}`}><KeyRound className="w-4 h-4" /></span>
+                  <input id="owner-dashboard-otp" data-testid="owner-dashboard-otp-input" type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="one-time-code" required maxLength={6} dir="ltr" value={otpCode} onChange={(event) => { setOtpCode(event.target.value.replace(/\D/g, '').slice(0, 6)); if (errorMsg) setErrorMsg(null); }} placeholder="••••••" className={`w-full min-h-[48px] rounded-xl glass-subtle py-2.5 text-lg font-mono tabular-nums tracking-[0.3em] text-center text-slate-900 dark:text-white ${isRtl ? 'pr-10 pl-4' : 'pl-10 pr-4'}`} />
+                </div>
+              </div>
+              <div className="rounded-xl glass-subtle p-3 space-y-2">
+                <label htmlFor="owner-otp-stay-days" className="block text-[11px] font-bold text-slate-700 dark:text-slate-200">{isEn ? 'Keep Dashboard Signed In For' : 'مدة بقاء جلسة الداشبورد مفتوحة تلقائياً'}</label>
+                <select id="owner-otp-stay-days" data-testid="owner-otp-stay-days" value={sessionStayDays} onChange={(event) => setSessionStayDays(Number(event.target.value) as DashboardSessionStayDays)} className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  <option value={7}>{isEn ? '7 Days (Recommended)' : '7 أيام متواصلة (موصى به)'}</option><option value={4}>{isEn ? '4 Days' : '4 أيام متواصلة'}</option><option value={30}>{isEn ? '30 Days' : '30 يوماً متواصلة'}</option><option value={0}>{isEn ? 'Continuous (Until Manual Sign Out)' : 'مفتوحة باستمرار (حتى تسجيل الخروج)'}</option>
+                </select>
+              </div>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <button type="submit" disabled={busy} className="accent-btn flex-1 min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl text-white font-bold px-4 py-2.5 text-sm disabled:opacity-50">{busy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}<span>{isEn ? 'Verify owner code' : 'التحقق من رمز المالك'}</span></button>
+                <button type="button" disabled={busy || resendCooldownSec > 0} onClick={() => void submitOtpRequest(OWNER_EMAIL)} className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-50"><RotateCw className="w-3.5 h-3.5" /><span>{resendCooldownSec > 0 ? isEn ? `Resend (${resendCooldownSec}s)` : `إعادة الإرسال (${resendCooldownSec}ث)` : isEn ? 'Resend Code' : 'إعادة إرسال الكود'}</span></button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleSetOwnerPassword} className="space-y-4" data-testid="owner-dashboard-set-password-form">
+              <p className="text-xs text-slate-600 dark:text-slate-300">{isEn ? 'Set the password for this owner device. Future routine sign-ins use the password without OTP.' : 'عيّن كلمة مرور لهذا الجهاز الخاص بالمالك. سيكون الدخول المعتاد لاحقًا بكلمة المرور دون OTP.'}</p>
+              <label htmlFor="owner-dashboard-new-password" className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300">{isEn ? 'New owner password' : 'كلمة مرور المالك الجديدة'}</label>
+              <input id="owner-dashboard-new-password" data-testid="owner-dashboard-new-password-input" type="password" required minLength={6} maxLength={128} autoComplete="new-password" dir="ltr" value={ownerPasswordInput} onChange={(event) => setOwnerPasswordInput(event.target.value)} className="w-full min-h-[44px] rounded-xl glass-subtle px-3.5 py-2.5 text-sm text-left text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none" />
+              <button type="submit" disabled={busy} data-testid="owner-dashboard-set-password-btn" className="accent-btn w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl text-white font-bold px-4 py-2.5 text-sm disabled:opacity-50">{busy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}<span>{isEn ? 'Save password and open Dashboard' : 'حفظ كلمة المرور وفتح الداشبورد'}</span></button>
             </form>
           )}
 
@@ -3470,6 +3765,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       label: isEn ? 'Security & Attack Sources' : 'الأمان ومصدر الهجوم',
       badge: String((securityStatus ?? systemStatus?.security)?.sources?.reduce((sum, x) => sum + x.count, 0) ?? (securityStatus ?? systemStatus?.security)?.totalSuspicious ?? 0),
     },
+    { key: 'access', icon: ShieldCheck, label: isEn ? 'Roles & Permissions' : 'الأدوار والصلاحيات', badge: 'RBAC' },
   ];
 
   // Authenticated Dashboard View (strictly mobile + APK responsive)
@@ -3547,7 +3843,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               type="button"
               data-testid="dashboard-lang-toggle-btn"
               onClick={toggleLanguage}
-              title={isEn ? 'Switch to Arabic (العربية)' : 'Switch to English'}
+              title={isEn ? 'Switch to Arabic' : 'التبديل إلى الإنجليزية'}
+              aria-label={isEn ? 'Switch to Arabic' : 'التبديل إلى الإنجليزية'}
               className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-200 hover:opacity-90 transition-colors cursor-pointer"
             >
               <Languages className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
@@ -3822,7 +4119,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           <div data-testid="dashboard-db-quota-meter"
             className="rounded-xl border border-slate-300/60 dark:border-slate-600/60 px-4 py-3 text-xs sm:text-sm space-y-1.5">
             <div className="flex flex-wrap justify-between gap-2 font-bold">
-              <span>{isEn ? 'Database STORAGE (free plan) — not transfer' : 'تخزين قاعدة البيانات (storage — الخطة المجانية) وليس النقل'}</span>
+              <span>{isEn ? 'Neon Free storage reference (if applicable) — not transfer' : 'مرجع مساحة Neon Free (إن انطبق)، وليس نقل البيانات'}</span>
               <span dir="ltr">{(systemStatus.dbUsage.bytes / 1048576).toFixed(1)} MB / 1024 MB · {systemStatus.dbUsage.percent}%</span>
             </div>
             <div className="h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
@@ -3831,15 +4128,73 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </div>
             <p className="text-[11px] leading-5 opacity-80">
               {isEn
-                ? `Stored data payload ≈ ${(systemStatus.dbUsage.payloadBytes / 1048576).toFixed(1)} MB. Sync sends changes only, photos are compressed and deferred in data-saver mode, so transfer stays low. Early alerts fire at 50% / 70% / 90%. Free fallback ready: a second free Neon project with a fresh quota (as done before) — tell Caesar at 70% and it will be prepared before anything fills.`
-                : `حجم البيانات المخزنة فعليًا ≈ ${(systemStatus.dbUsage.payloadBytes / 1048576).toFixed(1)}MB. المزامنة بالتغييرات فقط، والصور مضغوطة وتتأجل في وضع توفير البيانات، فحركة البيانات قليلة. التنبيه المبكر عند 50% و70% و90%. البديل المجاني جاهز: مشروع Neon مجاني ثانٍ بكوتة جديدة (زي ما اتعمل قبل كده) — بلّغ قيصر عند 70% ويتجهز قبل ما أي حاجة تمتلئ.`}
+                ? `Measured with pg_database_size(current_database()); it covers this database only, not other databases/branches or the account-wide total. Neon Free reference: 1 GB per project and 20 GB across the account's free projects. JSON payload shown here is only wfm_social_store. Alerts use the 1 GB reference at 50% / 70% / 90%; verify actual plan usage in Neon Console.`
+                : `القياس عبر pg_database_size(current_database()) ويخص قاعدة البيانات الحالية فقط، لا قواعد/فروع أخرى ولا إجمالي الحساب. مرجع Neon Free هو 1 غيغابايت لكل مشروع و20 غيغابايت لمشاريع الحساب المجانية. حمولة JSON المعروضة هنا تخص wfm_social_store فقط. تعتمد تنبيهات 50% و70% و90% على مرجع 1 غيغابايت؛ تحقّق من الاستهلاك الفعلي في لوحة Neon.`}
             </p>
             {systemStatus.dbUsage.egressEstimate && (
               <p className="text-[11px] leading-5 font-semibold" data-testid="dashboard-db-egress-estimate">
                 {isEn
-                  ? `Transfer/egress estimate (not measured from Neon): one full download ≈ ${(systemStatus.dbUsage.egressEstimate.estimatedFullDownloadBytes / 1048576).toFixed(1)} MB; the free 5 GB monthly transfer covers ≈ ${systemStatus.dbUsage.egressEstimate.fullDownloadsToLimit ?? '—'} full downloads. Version-checked sync sends changes only, so real transfer is far lower.${systemStatus.dbUsage.egressEstimate.level === 'warning' ? ' Warning: payload is large — watch transfer before it approaches the limit.' : ''}`
-                  : `تقدير نقل البيانات (egress — غير مقاس مباشرة من Neon): التنزيل الكامل الواحد ≈ ${(systemStatus.dbUsage.egressEstimate.estimatedFullDownloadBytes / 1048576).toFixed(1)}MB، وحد النقل المجاني 5GB شهريًا يكفي تقريبًا ${systemStatus.dbUsage.egressEstimate.fullDownloadsToLimit ?? '—'} تنزيلًا كاملًا. المزامنة بفحص النسخة ترسل التغييرات فقط فالنقل الفعلي أقل بكثير.${systemStatus.dbUsage.egressEstimate.level === 'warning' ? ' تنبيه: حجم البيانات كبير — راقب النقل قبل الاقتراب من الحد.' : ''}`}
+                  ? `Unmeasured estimate based only on the JSON payload in wfm_social_store: one payload download ≈ ${(systemStatus.dbUsage.egressEstimate.estimatedFullDownloadBytes / 1048576).toFixed(1)} MB (about ${systemStatus.dbUsage.egressEstimate.fullDownloadsToLimit ?? '—'} such payloads per 5 GB). It excludes telemetry_events and other Neon services; Free-plan transfer is shared across Postgres, Storage and Functions. Check actual transfer in Neon Console.${systemStatus.dbUsage.egressEstimate.level === 'warning' ? ' Payload is large; this is not an account usage reading.' : ''}`
+                  : `تقدير غير مقاس يعتمد فقط على حمولة JSON في wfm_social_store: تنزيل حمولة واحدة نحو ${(systemStatus.dbUsage.egressEstimate.estimatedFullDownloadBytes / 1048576).toFixed(1)} ميغابايت (نحو ${systemStatus.dbUsage.egressEstimate.fullDownloadsToLimit ?? '—'} حمولة من مرجع 5 غيغابايت). لا يشمل telemetry_events أو خدمات Neon الأخرى؛ نقل Free مشترك بين Postgres وStorage وFunctions. تحقّق من النقل الفعلي في لوحة Neon.${systemStatus.dbUsage.egressEstimate.level === 'warning' ? ' الحمولة كبيرة؛ هذا ليس قياسًا لاستهلاك الحساب.' : ''}`}
               </p>
+            )}
+            {systemStatus.localHttpTransferMetrics && (
+              <div className="mt-3 border-t border-slate-300/50 dark:border-slate-600/50 pt-3 space-y-2" data-testid="dashboard-local-transfer-metrics">
+                <div className="font-bold">
+                  {isEn ? 'Observed API payload transfer on this server process' : 'نقل حمولة API المرصود على عملية الخادم هذه'}
+                  <span className="ms-2 font-normal" dir="ltr">
+                    {systemStatus.localHttpTransferMetrics.totals.requests} {isEn ? 'requests' : 'طلب'} ·
+                    {' '}{(systemStatus.localHttpTransferMetrics.totals.requestBytes / 1048576).toFixed(2)} MB {isEn ? 'in' : 'داخل'} /
+                    {' '}{(systemStatus.localHttpTransferMetrics.totals.responseBytes / 1048576).toFixed(2)} MB {isEn ? 'out' : 'خارج'}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-5 opacity-80">
+                  {isEn
+                    ? 'Process-local counters since this instance started; measures HTTP payload Content-Length when available and excludes headers. Chunked or unknown lengths are counted separately. This is not fleet-wide traffic or Neon account transfer.'
+                    : 'عدادات محلية لهذه العملية منذ تشغيلها؛ تقيس Content-Length لحمولة HTTP عند توفره ولا تشمل الترويسات. تُحصى الأطوال المقطّعة أو غير المعروفة منفصلة. هذا ليس إجمالي حركة كل النسخ أو نقل حساب Neon.'}
+                </p>
+                <div className="space-y-1">
+                  {Object.entries(systemStatus.localHttpTransferMetrics.byRoute).slice(0, 8).map(([route, metric]) => (
+                    <div key={route} className="flex flex-wrap justify-between gap-x-3 text-[11px]" dir="ltr">
+                      <span className="break-all">{route}</span>
+                      <span className="font-mono whitespace-nowrap">
+                        {metric.requests} req · {((metric.requestBytes + metric.responseBytes) / 1024).toFixed(1)} KiB
+                        {(metric.unmeasuredRequestBytes + metric.unmeasuredResponseBytes) > 0
+                          ? ` · ${metric.unmeasuredRequestBytes + metric.unmeasuredResponseBytes} ${isEn ? 'unmeasured' : 'غير مقاس'}`
+                          : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {systemStatus.durableTransferMetrics && (
+                  <div className="border-t border-slate-300/40 dark:border-slate-600/40 pt-2">
+                    <div className="font-semibold">
+                      {isEn ? 'Observed durable JSON payloads (this process)' : 'حمولات JSON الدائمة المرصودة (هذه العملية)'}
+                    </div>
+                    <p className="text-[11px] leading-5 opacity-80">
+                      {isEn
+                        ? 'Payload byte estimates from rows read/written by the adapter; version-only checks transfer no JSON payload. Counters reset on restart and do not include PostgreSQL protocol overhead or other server instances.'
+                        : 'تقدير بايتات الحمولة من الصفوف التي قرأها/كتبها المحوّل؛ فحص الإصدار وحده لا ينقل JSON. تُصفّر العدادات عند إعادة التشغيل ولا تشمل بروتوكول PostgreSQL أو نسخ الخادم الأخرى.'}
+                    </p>
+                    <div className="space-y-1">
+                      {Object.entries(systemStatus.durableTransferMetrics.byCollection)
+                        .sort((a, b) => (b[1].payloadBytes + b[1].writeBytes) - (a[1].payloadBytes + a[1].writeBytes))
+                        .slice(0, 6)
+                        .map(([collection, metric]) => (
+                          <div key={collection} className="flex flex-wrap justify-between gap-x-3 text-[11px]" dir="ltr">
+                            <span>{collection}</span>
+                            <span className="font-mono whitespace-nowrap">
+                              {metric.versionChecks} {isEn ? 'version checks' : 'فحص إصدار'} ·
+                              {' '}{(metric.payloadBytes / 1024).toFixed(1)} KiB read ·
+                              {' '}{(metric.writeBytes / 1024).toFixed(1)} KiB written ·
+                              {' '}{metric.casConflicts} CAS conflicts
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -3851,8 +4206,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               : 'border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200'}`}>
             <strong>{isEn ? 'Database storage warning: ' : 'تنبيه مساحة قاعدة البيانات: '}</strong>
             {isEn
-              ? `using ${systemStatus.dbUsage.percent}% of the free 1 GB storage (${(systemStatus.dbUsage.bytes / 1048576).toFixed(1)} MB). Download a full backup and tell Caesar before it fills up.`
-              : `المستخدم ${systemStatus.dbUsage.percent}% من تخزين الخطة المجانية 1GB (storage) (${(systemStatus.dbUsage.bytes / 1048576).toFixed(1)}MB). نزّل نسخة احتياطية كاملة وبلّغ قيصر قبل ما تمتلئ.`}
+              ? `using ${systemStatus.dbUsage.percent}% of the 1 GB Neon Free reference (${(systemStatus.dbUsage.bytes / 1048576).toFixed(1)} MB). Before cleanup, make and verify a separate database backup with Neon tools or pg_dump; confirm the actual quota in Neon Console.`
+              : `استُخدم ${systemStatus.dbUsage.percent}% من مرجع Neon Free البالغ 1 غيغابايت (${(systemStatus.dbUsage.bytes / 1048576).toFixed(1)} ميغابايت). قبل أي تنظيف، أنشئ نسخة مستقلة من قاعدة البيانات وتحقق منها بأدوات Neon أو pg_dump، وراجع الحصة الفعلية في لوحة Neon.`}
           </div>
         )}
 
@@ -4237,7 +4592,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           <button
             type="button"
             data-testid="dashboard-tab-security"
-            onClick={() => { setActiveView('security'); void loadSecurityStatus(); }}
+            onClick={() => { setActiveView('security'); void loadSecurityStatus(); void loadOwnerAiKeyMetadata(); }}
             className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
               activeView === 'security'
                 ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
@@ -4268,7 +4623,43 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               });
           }} />
           <GeminiKeySettings isEn={isEn} authHeaders={buildAuthHeaders} showToast={showToast} />
+          <section data-testid="owner-user-ai-key-metadata" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                {isEn ? 'User-added AI keys (metadata only)' : 'مفاتيح الذكاء المضافة من المستخدمين (بيانات وصفية فقط)'}
+              </h2>
+              <button type="button" onClick={() => void loadOwnerAiKeyMetadata()} disabled={ownerAiKeyMetadataLoading} className="rounded-lg glass-subtle px-3 py-1.5 text-xs font-bold disabled:opacity-50">
+                {ownerAiKeyMetadataLoading ? (isEn ? 'Loading…' : 'جارٍ التحميل…') : (isEn ? 'Refresh' : 'تحديث')}
+              </button>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+              {isEn
+                ? 'The API secrets and ciphertext are never returned here. Shared use is paused until the 70%/80% threshold meaning, total-quota unit and period are defined. No local usage counters are currently tracked. The current integration cannot verify provider usage or remaining quota; provider limits may be model- or project-scoped and may include use outside WFM, so no balance is shown or estimated.'
+                : 'لا تُعرض أسرار API أو النصوص المشفّرة هنا. الاستخدام المشترك متوقف حتى يتحدد معنى عتبتي 70% و80% ووحدة الحصة الإجمالية وفترتها. لا تُسجل عدادات استخدام محلية حاليًا. لا يستطيع التكامل الحالي التحقق من استهلاك المزوّد أو المتبقي؛ وقد تكون حدود المزوّد حسب الموديل أو المشروع وتشمل استخدامًا خارج WFM، لذلك لا يُعرض أو يُقدّر أي رصيد.'}
+            </p>
+            {ownerAiKeyMetadataError && <p role="alert" className="text-xs text-red-700 dark:text-red-300">{ownerAiKeyMetadataError}</p>}
+            {ownerAiKeyMetadataLoading && ownerAiKeyMetadata === null ? (
+              <p className="text-xs text-slate-500">{isEn ? 'Loading metadata…' : 'جارٍ تحميل البيانات الوصفية…'}</p>
+            ) : ownerAiKeyMetadata && ownerAiKeyMetadata.length === 0 ? (
+              <p className="text-xs text-slate-500">{isEn ? 'No user-added keys.' : 'لا توجد مفاتيح مضافة من المستخدمين.'}</p>
+            ) : ownerAiKeyMetadata && (
+              <div className="space-y-2">
+                {ownerAiKeyMetadata.map((key) => (
+                  <div key={key.id} className="flex flex-wrap items-center gap-2 rounded-xl glass-subtle px-3 py-2 text-[11px]">
+                    <strong className="text-slate-900 dark:text-slate-100">{key.userName === 'غير معروف' && isEn ? 'Unknown user' : key.userName}</strong>
+                    <span>{key.provider}{key.label ? ` — ${key.label}` : ''}</span>
+                    {key.model && <span dir="ltr" className="text-slate-500">{key.model}</span>}
+                    {key.last4 && <span dir="ltr" className="font-mono text-slate-500">••••{key.last4}</span>}
+                    <span className={key.enabled ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-500'}>{key.enabled ? (isEn ? 'Enabled' : 'مفعّل') : (isEn ? 'Disabled' : 'معطّل')}</span>
+                    <time className="text-slate-500">{new Date(key.addedAt).toLocaleDateString(isEn ? 'en-GB' : 'ar-SA')}</time>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
           </>
+        ) : activeView === 'access' ? (
+          <DashboardRbacPanel isEn={isEn} />
         ) : activeView === 'backup' ? (
           <section data-testid="dashboard-backup-section" className="space-y-4">
             <div className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
@@ -4306,8 +4697,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </h3>
                   <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
                     {isEn
-                      ? 'One file with sync approvals (incl. credential hashes), bans, posts, comments, messages, notes and templates. Restore merges safely and never deletes current data.'
-                      : 'ملف واحد فيه موافقات المزامنة (مع هاشات الاعتمادات) والحظر والمنشورات والتعليقات والرسائل والملاحظات والقوالب. الاستعادة تدمج بأمان ولا تحذف البيانات الحالية.'}
+                      ? 'One file with sync approvals (incl. credential hashes), bans, posts, comments, messages, notes and templates. Ordinary restore keeps deletion markers; only items you explicitly select can be recovered.'
+                      : 'ملف واحد فيه موافقات المزامنة (مع هاشات الاعتمادات) والحظر والمنشورات والتعليقات والرسائل والملاحظات والقوالب. الاستعادة العادية تحترم علامات الحذف؛ ولا تعيد إلا العناصر التي تحددها صراحة.'}
                   </p>
                   <p className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
                     {isEn
@@ -4352,6 +4743,78 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     <p role="status" data-testid="dashboard-backup-result" className="rounded-xl bg-emerald-500/12 px-3 py-2 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
                       {backupResult}
                     </p>
+                  )}
+                  {restoreDraft && (
+                    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-slate-950/65 p-3 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="backup-restore-title" data-testid="backup-restore-selection-dialog">
+                      <div className="glass-surface flex max-h-[90vh] w-full max-w-3xl flex-col gap-3 rounded-2xl p-4 sm:p-6">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <h3 id="backup-restore-title" className="text-base font-bold text-slate-900 dark:text-white">
+                              {isEn ? 'Choose deleted items to recover' : 'اختر العناصر المحذوفة التي تريد استعادتها'}
+                            </h3>
+                            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                              {isEn
+                                ? 'Leave everything unchecked for an ordinary restore. Only checked items are explicitly recovered; unchecked items, including deletions, remain untouched, and newer server edits win.'
+                                : 'اترك الاختيارات فارغة للاستعادة العادية. لا يُستعاد إلا العنصر المحدد صراحةً؛ وتظل العناصر غير المحددة، بما فيها المحذوفة، كما هي، ولا يُستبدل التعديل الأحدث على الخادم.'}
+                            </p>
+                          </div>
+                          <button type="button" aria-label={isEn ? 'Close' : 'إغلاق'} onClick={() => setRestoreDraft(null)} className="rounded-lg p-2 hover:bg-slate-500/10"><X className="h-4 w-4" /></button>
+                        </div>
+                        <input
+                          type="search"
+                          value={restoreSearch}
+                          onChange={(event) => setRestoreSearch(event.target.value)}
+                          placeholder={isEn ? 'Filter by item text or ID' : 'ابحث بنص العنصر أو معرّفه'}
+                          className="w-full rounded-xl border border-slate-300/50 bg-white/60 px-3 py-2 text-sm dark:bg-slate-900/40"
+                          data-testid="backup-restore-selection-search"
+                        />
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>{isEn ? `${restoreDraft.candidates.length} recoverable backup items` : `${restoreDraft.candidates.length} عنصرًا موجودًا في النسخة`}</span>
+                          <span>{isEn ? `${restoreSelectedKeys.size} selected` : `المحدد: ${restoreSelectedKeys.size}`}</span>
+                        </div>
+                        <div className="min-h-24 flex-1 space-y-1 overflow-y-auto rounded-xl border border-slate-300/30 p-2" data-testid="backup-restore-selection-list">
+                          {restoreDraft.candidates
+                            .filter((candidate) => `${candidate.label} ${candidate.id} ${candidate.userKey || ''}`.toLocaleLowerCase().includes(restoreSearch.trim().toLocaleLowerCase()))
+                            .slice(0, 250)
+                            .map((candidate) => {
+                              const kindLabel = restoreCandidateKindLabel(candidate.kind, isEn);
+                              return (
+                                <label key={candidate.key} className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-2 text-xs hover:bg-sky-500/10">
+                                  <input
+                                    type="checkbox"
+                                    checked={restoreSelectedKeys.has(candidate.key)}
+                                    onChange={(event) => setRestoreSelectedKeys((previous) => {
+                                      const next = new Set(previous);
+                                      if (event.target.checked) next.add(candidate.key);
+                                      else next.delete(candidate.key);
+                                      return next;
+                                    })}
+                                    data-testid={`backup-restore-select-${candidate.kind}`}
+                                    className="mt-0.5"
+                                  />
+                                  <span className="min-w-0 flex-1">
+                                  <span className="me-2 rounded bg-slate-500/10 px-1.5 py-0.5 font-semibold">{kindLabel}</span>
+                                  <span className="break-words">{candidate.label}</span>
+                                  {candidate.kind !== 'userAiKeys' && <span className="ms-2 break-all font-mono text-[10px] text-slate-500">{candidate.id}</span>}
+                                  {candidate.userKey && candidate.kind !== 'userAiKeys' && <span className="ms-2 break-all text-[10px] text-slate-500">{candidate.userKey}</span>}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          {restoreDraft.candidates.length === 0 && <p className="p-3 text-xs text-slate-500">{isEn ? 'No active backup items can be selected.' : 'لا توجد عناصر نشطة في النسخة للاختيار.'}</p>}
+                        </div>
+                        <p className="text-[10px] text-slate-500">
+                          {isEn ? 'At most 250 filtered rows are shown at once; use search to find more.' : 'يُعرض حتى ٢٥٠ صفًا مطابقًا في المرة؛ استخدم البحث للوصول إلى بقية العناصر.'}
+                        </p>
+                        <div className="flex flex-wrap justify-end gap-2">
+                          <button type="button" onClick={() => setRestoreDraft(null)} className="rounded-xl glass-subtle px-4 py-2 text-xs font-bold">{isEn ? 'Cancel' : 'إلغاء'}</button>
+                          <button type="button" disabled={backupBusy !== null} onClick={() => void handleConfirmFullBackupRestore()} className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
+                            {backupBusy === 'restore' && <Loader2 className="h-4 w-4 animate-spin" />}
+                            {isEn ? 'Restore backup' : 'استعادة النسخة'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   )}
                 </div>
 
@@ -4562,7 +5025,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         });
                         setNewPostImage(dataUrl);
                       } catch (err) {
-                        showToast('error', err instanceof Error ? err.message : isEn ? 'Could not compress the image.' : 'تعذر ضغط الصورة.');
+                        showToast('error', toProviderFacingError(err, isEn ? 'Could not compress the image.' : 'تعذر ضغط الصورة.', isEn));
                       } finally {
                         setNewPostCompressing(false);
                       }
@@ -4741,8 +5204,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   {isEn
-                    ? 'Monitor direct user messages with options to edit text or permanently delete.'
-                    : 'متابعة شاتات المستخدمين المباشرة مع إمكانية تعديل نص الرسالة أو حذفها نهائياً.'}
+                    ? 'Monitor community groups, member activity, and direct messages; hidden messages remain recoverable here.'
+                    : 'متابعة مجموعات المجتمع وأعضائها ورسائلهم، مع إبقاء الرسائل المخفية قابلة للاستعادة هنا.'}
                 </p>
               </div>
               <input
@@ -4750,13 +5213,88 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 value={chatSearchFilter}
                 onChange={(e) => setChatSearchFilter(e.target.value)}
                 placeholder={isEn ? 'Search sender, recipient, or message...' : 'بحث بالمرسل أو المستلم أو نص الرسالة...'}
+                aria-label={isEn ? 'Search sender, recipient, or message' : 'البحث بالمرسل أو المستلم أو نص الرسالة'}
                 className="sm:w-64 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
               />
+            </div>
+            <div data-testid="dashboard-community-groups" className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {isEn ? 'Community groups & activity' : 'مجموعات المجتمع ونشاطها'}
+                </h3>
+                <span className="text-xs text-slate-500">{groups.length}</span>
+              </div>
+              {groups.length === 0 ? (
+                <p className="text-xs text-slate-500 py-3 text-center">
+                  {isEn ? 'No community groups yet.' : 'لا توجد مجموعات مجتمع حتى الآن.'}
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {groups.map((group: any) => {
+                    const groupMessages = chats.filter((message) => message.groupId === group.id);
+                    const participants = Array.isArray(group.participants) ? group.participants : [];
+                    return (
+                      <details key={group.id} className="glass-subtle rounded-xl border border-slate-200 dark:border-slate-800">
+                        <summary className="cursor-pointer list-none p-3 flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-sm text-slate-900 dark:text-white">
+                            {group.name || group.title || (isEn ? 'Untitled group' : 'مجموعة بلا اسم')}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {isEn ? `${participants.length} members · ${group.messageCount ?? groupMessages.length} messages` : `${participants.length} أعضاء · ${group.messageCount ?? groupMessages.length} رسالة`}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {isEn ? 'Last activity: ' : 'آخر نشاط: '}{new Date(group.lastActivityAt || group.createdAt).toLocaleString(dateLocale)}
+                          </span>
+                        </summary>
+                        <div className="border-t border-slate-200/70 dark:border-slate-700/70 p-3 space-y-3">
+                          <div className="text-xs text-slate-600 dark:text-slate-300">
+                            <span className="font-semibold">{isEn ? 'Members: ' : 'الأعضاء: '}</span>
+                            {participants.length
+                              ? participants.map((participant: any) => `${participant.name || participant.userKey}${participant.status && participant.status !== 'active' ? ` (${participant.status})` : ''}`).join(isEn ? ', ' : '، ')
+                              : (isEn ? 'No members listed.' : 'لا توجد عضويات مسجلة.')}
+                          </div>
+                          <div className="space-y-2">
+                            {groupMessages.length ? groupMessages.map((message: any) => {
+                              const personalHideCount = Array.isArray(message.hiddenForMeBy) ? message.hiddenForMeBy.length : 0;
+                              const hiddenForEveryone = Boolean(message.hiddenForEveryoneAt);
+                              const isArchived = hiddenForEveryone || personalHideCount > 0;
+                              return (
+                                <div key={message.id} data-testid={`dashboard-group-message-${message.id}`} className={`rounded-lg border p-3 space-y-1.5 ${isArchived ? 'border-amber-400/70 bg-amber-50/70 dark:bg-amber-950/20' : 'border-slate-200 dark:border-slate-700'}`}>
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                                    <span className="font-semibold text-slate-700 dark:text-slate-200">{message.senderName || message.senderKey}</span>
+                                    <span>{new Date(message.createdAt).toLocaleString(dateLocale)}</span>
+                                  </div>
+                                  <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{message.text}</p>
+                                  {isArchived && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                      <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                        {hiddenForEveryone
+                                          ? (isEn ? 'Hidden from everyone' : 'مخفية عن الجميع')
+                                          : (isEn ? `Hidden personally for ${personalHideCount} member(s)` : `إخفاءات شخصية لدى ${personalHideCount} عضو/أعضاء`)}
+                                      </span>
+                                      <button type="button" data-testid={`dashboard-restore-group-chat-${message.id}`} disabled={moderationBusy} onClick={() => void restoreArchivedChatMessage(message.id)} className="px-3 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer">
+                                        {isEn ? 'Restore for participants' : 'استعادة للمشاركين'}
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            }) : (
+                              <p className="text-xs text-slate-500">{isEn ? 'No messages in this group.' : 'لا توجد رسائل في هذه المجموعة.'}</p>
+                            )}
+                          </div>
+                        </div>
+                      </details>
+                    );
+                  })}
+                </div>
+              )}
             </div>
             <div className="space-y-3">
               {(() => {
                 const cq = chatSearchFilter.trim().toLowerCase();
                 const visibleChats = chats.filter((m) => {
+                  if (m.groupId) return false;
                   if (!cq) return true;
                   return (
                     (m.text || '').toLowerCase().includes(cq) ||
@@ -4774,6 +5312,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         <span className="font-mono">{new Date(m.createdAt).toLocaleString(dateLocale)}</span>
                       </div>
                       <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{m.text}</p>
+                      {(m.hiddenForEveryoneAt || (Array.isArray(m.hiddenForMeBy) && m.hiddenForMeBy.length > 0)) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 dark:bg-amber-950/20 px-3 py-2">
+                          <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                            {m.hiddenForEveryoneAt
+                              ? (isEn ? 'Hidden from everyone' : 'مخفية عن الجميع')
+                              : (isEn ? `Hidden personally for ${m.hiddenForMeBy.length} participant(s)` : `إخفاءات شخصية لدى ${m.hiddenForMeBy.length} مشارك/مشاركين`)}
+                          </span>
+                          <button type="button" data-testid={`dashboard-restore-chat-${m.id}`} disabled={moderationBusy} onClick={() => void restoreArchivedChatMessage(m.id)} className="px-3 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer">
+                            {isEn ? 'Restore for participants' : 'استعادة للمشاركين'}
+                          </button>
+                        </div>
+                      )}
                       <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
                         <button
                           type="button"
@@ -4803,7 +5353,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           }}
                           className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
                         >
-                          {isEn ? 'Delete Permanently' : 'حذف الرسالة نهائياً'}
+                          {isEn ? 'Hide (recoverable)' : 'إخفاء مع إمكانية الاستعادة'}
                         </button>
                       </div>
                     </div>
@@ -5782,6 +6332,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     value={userSearchFilter}
                     onChange={(e) => setUserSearchFilter(e.target.value)}
                     placeholder={isEn ? 'Search user, phone, or program...' : 'بحث باسم اليوزر، الجوال، أو البرنامج...'}
+                    aria-label={isEn ? 'Search user, phone, or program' : 'البحث باسم المستخدم أو الجوال أو البرنامج'}
                     className={`w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:outline-none ${
                       isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
                     }`}
@@ -5882,16 +6433,20 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               })}
             </div>
 
-            {filteredUsers.length === 0 && syncOnlyUsers.length === 0 ? (
+            {filteredUsers.length === 0 && filteredSyncOnlyUsers.length === 0 ? (
               <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-2">
                 <p className="font-semibold text-sm text-slate-700 dark:text-slate-300">
                   {userStatusFilter === 'banned'
                     ? isEn
                       ? 'No banned users currently'
                       : 'لا يوجد مستخدمون محظورون حالياً'
+                    : userSearchFilter.trim() || userProgramFilter !== 'ALL' || userStatusFilter !== 'all'
+                    ? isEn
+                      ? 'No users match the selected filters'
+                      : 'لا يوجد مستخدمون يطابقون عوامل التصفية المحددة'
                     : isEn
-                    ? 'No synced user workspaces yet'
-                    : 'لا توجد بيانات مستخدمين متزامنة بعد'}
+                    ? 'No users or synced workspaces yet'
+                    : 'لا يوجد مستخدمون أو مساحات عمل متزامنة بعد'}
                 </p>
                 <p className="text-xs">
                   {isEn
@@ -5901,10 +6456,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {syncOnlyUsers.map((reqItem) => (
-                  <article key={`sync-${reqItem.userKey}`} data-testid={`dashboard-user-card-${reqItem.userKey}`} className="rounded-2xl glass-subtle p-4 space-y-3 min-w-0">
+                {filteredSyncOnlyUsers.map((reqItem) => (
+                  <article key={`sync-${reqItem.userKey}`} data-testid={`dashboard-user-card-${reqItem.userKey}`} className={`rounded-2xl glass-subtle p-4 space-y-3 min-w-0 ${reqItem.isBanned ? 'border-rose-400/60 dark:border-rose-700/60' : ''}`}>
                     <div>
-                      <h3 className="font-bold text-sm text-slate-900 dark:text-white">{reqItem.operatorName || (isEn ? 'Unnamed user' : 'مستخدم بدون اسم')}</h3>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-bold text-sm text-slate-900 dark:text-white">{reqItem.operatorName || (isEn ? 'Unnamed user' : 'مستخدم بدون اسم')}</h3>
+                        {reqItem.isBanned && <span data-testid={`user-banned-badge-${reqItem.userKey}`} className="rounded-md border border-rose-500/30 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">{isEn ? 'Banned' : 'محظور'}</span>}
+                      </div>
                       {reqItem.operatorPhone && <span className="font-mono text-xs text-sky-700 dark:text-sky-300" dir="ltr">{reqItem.operatorPhone}</span>}
                       <p className="text-[11px] text-slate-500 mt-1">{isEn ? 'No synced data yet — approval controls below.' : 'لا بيانات متزامنة بعد — أزرار الموافقة بالأسفل.'}</p>
                     </div>
@@ -6209,10 +6767,164 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 >
                   {isEn ? 'Report Actions Table (Edit/Delete/Add)' : 'جدول إجراءات البلاغات (تعديل/حذف/إضافة)'}
                 </button>
+                <button
+                  type="button"
+                  data-testid="sub-tab-event-archive"
+                  onClick={() => {
+                    setActiveEventSubView('archive');
+                    if (!archiveData) void loadArchivePage(1);
+                  }}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    activeEventSubView === 'archive'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {isEn ? 'Event archive' : 'أرشيف الأحداث'}
+                </button>
               </div>
             </div>
 
-            {activeEventSubView === 'report_actions_table' ? (
+            {activeEventSubView === 'archive' ? (
+              <section data-testid="dashboard-event-archive" className="space-y-3">
+                <div className="flex flex-col lg:flex-row gap-2.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={archiveSearch}
+                      onChange={(e) => setArchiveSearch(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void loadArchivePage(1); }}
+                      placeholder={isEn ? 'Search operator, phone, device, action, or IP...' : 'ابحث باسم المشغل أو الهاتف أو الجهاز أو الإجراء أو عنوان IP...'}
+                      aria-label={isEn ? 'Search event archive' : 'البحث في أرشيف الأحداث'}
+                      className="w-full min-h-[42px] rounded-xl glass-subtle ps-9 pe-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={archiveCategory}
+                      onChange={(e) => setArchiveCategory(e.target.value as ActionCategory)}
+                      aria-label={isEn ? 'Filter archive by category' : 'تصفية الأرشيف حسب الفئة'}
+                      className="min-h-[40px] rounded-xl glass-subtle px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200"
+                    >
+                      {(['ALL', 'CREATE', 'UPDATE', 'DELETE', 'LOGIN', 'EXPORT', 'SETTINGS', 'SECURITY'] as ActionCategory[]).map((category) => (
+                        <option key={category} value={category}>{category === 'ALL' ? (isEn ? 'All categories' : 'كل الفئات') : getActionCategoryMeta(category, isEn).label}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={archiveSort}
+                      onChange={(e) => setArchiveSort(e.target.value as DashboardSortOption)}
+                      aria-label={isEn ? 'Sort event archive' : 'ترتيب أرشيف الأحداث'}
+                      className="min-h-[40px] rounded-xl glass-subtle px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200"
+                    >
+                      <option value="newest">{isEn ? 'Newest first' : 'الأحدث أولاً'}</option>
+                      <option value="oldest">{isEn ? 'Oldest first' : 'الأقدم أولاً'}</option>
+                      <option value="action">{isEn ? 'By action type' : 'حسب نوع الإجراء'}</option>
+                      <option value="operator">{isEn ? 'By operator' : 'حسب المشغل'}</option>
+                    </select>
+                    <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                      <span>{isEn ? 'From' : 'من'}</span>
+                      <input type="datetime-local" value={archiveFrom} onChange={(e) => setArchiveFrom(e.target.value)} className="min-h-[40px] max-w-[190px] rounded-xl glass-subtle px-2 py-1.5 font-mono text-[11px]" />
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                      <span>{isEn ? 'To' : 'إلى'}</span>
+                      <input type="datetime-local" value={archiveTo} onChange={(e) => setArchiveTo(e.target.value)} className="min-h-[40px] max-w-[190px] rounded-xl glass-subtle px-2 py-1.5 font-mono text-[11px]" />
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="archive-search-submit"
+                      disabled={archiveBusy !== null}
+                      onClick={() => void loadArchivePage(1)}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      {isEn ? 'Search' : 'بحث'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="archive-export"
+                      disabled={archiveBusy !== null}
+                      onClick={() => void exportArchive()}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl glass-subtle px-3 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-200 disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {archiveBusy === 'export' ? (isEn ? 'Exporting…' : 'جارٍ التصدير…') : (isEn ? 'Export all results' : 'تصدير كل النتائج')}
+                    </button>
+                  </div>
+                </div>
+
+                {archiveError && (
+                  <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">{archiveError}</div>
+                )}
+                {archiveData && (
+                  <div className={`rounded-xl border px-3 py-2 text-xs ${archiveData.historyComplete ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200' : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200'}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {archiveData.historyComplete
+                          ? (isEn ? `SQL archive · ${archiveData.total} matching events · snapshot ≤ ${archiveData.snapshotMaxId ?? '—'}` : `أرشيف SQL · ${archiveData.total} حدث مطابق · لقطة حتى ${archiveData.snapshotMaxId ?? '—'}`)
+                          : (isEn ? `Local history · only the latest 300 events are retained; ${archiveData.total} match the filters.` : `سجل محلي · المحفوظ هو أحدث 300 حدث فقط؛ يطابق الفلاتر ${archiveData.total} حدثًا.`)}
+                      </span>
+                      <span>{isEn ? `Page ${archiveData.page} of ${archiveData.totalPages || 1}` : `الصفحة ${archiveData.page} من ${archiveData.totalPages || 1}`}</span>
+                    </div>
+                    {archiveData.notice && <div className="mt-1">{archiveData.notice}</div>}
+                  </div>
+                )}
+
+                {archiveBusy === 'load' && <div className="py-4 text-center text-xs text-slate-500">{isEn ? 'Loading archive page…' : 'جارٍ تحميل صفحة الأرشيف…'}</div>}
+                {archiveData && archiveData.events.length > 0 ? (
+                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                    <table className="w-full min-w-[760px] text-start text-xs">
+                      <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                        <tr>
+                          <th className="px-3 py-2 font-semibold">{isEn ? 'Time' : 'الوقت'}</th>
+                          <th className="px-3 py-2 font-semibold">{isEn ? 'Action' : 'الإجراء'}</th>
+                          <th className="px-3 py-2 font-semibold">{isEn ? 'Operator' : 'المشغل'}</th>
+                          <th className="px-3 py-2 font-semibold">{isEn ? 'Summary / work order' : 'التفاصيل / أمر العمل'}</th>
+                          <th className="px-3 py-2 font-semibold">{isEn ? 'Device' : 'الجهاز'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
+                        {archiveData.events.map((ev, index) => (
+                          <tr
+                            key={resolveEventKeyId(ev) || `${ev.timestamp}-${index}`}
+                            onClick={() => openEventDetailsModal(ev)}
+                            className="cursor-pointer hover:bg-emerald-50/70 dark:hover:bg-emerald-950/20"
+                          >
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-slate-600 dark:text-slate-300" dir="ltr">{new Date(ev.timestamp).toLocaleString(isEn ? 'en-GB' : 'ar')}</td>
+                            <td className="px-3 py-2"><span className={`rounded border px-1.5 py-0.5 ${getActionCategoryMeta(ev.actionType, isEn).badgeClass}`}>{getActionCategoryMeta(ev.actionType, isEn).label}</span></td>
+                            <td className="px-3 py-2"><div className="font-semibold text-slate-900 dark:text-white">{ev.operatorName || '—'}</div><div className="text-[10px] text-slate-500" dir="ltr">{ev.operatorPhone || ''}</div></td>
+                            <td className="px-3 py-2"><div className="max-w-[420px] truncate text-slate-800 dark:text-slate-200">{ev.actionSummary || '—'}</div><div className="text-[10px] text-slate-500" dir="auto">{ev.workOrder || ev.report?.workOrder || ''}</div></td>
+                            <td className="px-3 py-2 font-mono text-[10px] text-slate-500" dir="ltr">{ev.deviceId || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : archiveData && archiveBusy !== 'load' ? (
+                  <div className="rounded-xl border border-dashed border-slate-300 py-10 text-center text-xs text-slate-500 dark:border-slate-700">{isEn ? 'No events match these filters.' : 'لا توجد أحداث تطابق هذه الفلاتر.'}</div>
+                ) : !archiveData && archiveBusy !== 'load' ? (
+                  <div className="rounded-xl border border-dashed border-slate-300 py-10 text-center text-xs text-slate-500 dark:border-slate-700">{isEn ? 'Open the archive or run a search to load historical pages.' : 'افتح الأرشيف أو نفّذ بحثًا لتحميل صفحات السجل التاريخي.'}</div>
+                ) : null}
+
+                {archiveData && (
+                  <div className="flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      disabled={archiveBusy !== null || archiveData.page <= 1}
+                      onClick={() => void loadArchivePage(archiveData.page - 1, archiveData.snapshotMaxId)}
+                      className="min-h-[38px] rounded-lg glass-subtle px-3 text-xs font-semibold disabled:opacity-40"
+                    >{isEn ? 'Previous page' : 'الصفحة السابقة'}</button>
+                    <span className="text-[11px] text-slate-500">{archiveData.total} {isEn ? 'matching events' : 'حدث مطابق'}</span>
+                    <button
+                      type="button"
+                      disabled={archiveBusy !== null || archiveData.page >= archiveData.totalPages}
+                      onClick={() => void loadArchivePage(archiveData.page + 1, archiveData.snapshotMaxId)}
+                      className="min-h-[38px] rounded-lg glass-subtle px-3 text-xs font-semibold disabled:opacity-40"
+                    >{isEn ? 'Next page' : 'الصفحة التالية'}</button>
+                  </div>
+                )}
+              </section>
+            ) : activeEventSubView === 'report_actions_table' ? (
               <div className="space-y-3">
                 <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
                   <div className="relative flex-1 min-w-0">
@@ -8575,7 +9287,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         setEditingPostImage(dataUrl);
                         setEditingPostRemoveImage(false);
                       } catch (err) {
-                        showToast('error', err instanceof Error ? err.message : isEn ? 'Could not compress the image.' : 'تعذر ضغط الصورة.');
+                        showToast('error', toProviderFacingError(err, isEn ? 'Could not compress the image.' : 'تعذر ضغط الصورة.', isEn));
                       } finally {
                         setEditingPostCompressing(false);
                       }
@@ -8876,7 +9588,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-rose-700 dark:text-rose-300">
-                  {isEn ? 'Confirm Chat Message Deletion' : 'تأكيد حذف رسالة الشات'}
+                  {isEn ? 'Hide Chat Message' : 'إخفاء رسالة الشات'}
                 </h3>
                 <button
                   type="button"
@@ -8889,8 +9601,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 {isEn
-                  ? `Are you sure you want to permanently delete the message by "${confirmDeleteChatTarget.senderName || 'User'}" from the chat?`
-                  : `هل أنت متأكد من حذف رسالة «${confirmDeleteChatTarget.senderName || 'مستخدم'}» نهائياً من الشات؟`}
+                  ? `Hide the message by "${confirmDeleteChatTarget.senderName || 'User'}" from participants? It will remain in the owner dashboard and can be restored.`
+                  : `إخفاء رسالة «${confirmDeleteChatTarget.senderName || 'مستخدم'}» عن المشاركين؟ ستبقى في لوحة المالك ويمكن استعادتها.`}
                 {confirmDeleteChatTarget.preview ? ` «${confirmDeleteChatTarget.preview}»` : ''}
               </p>
               <div className="flex items-center justify-end gap-2">
@@ -8920,16 +9632,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       return;
                     }
                     if (res.ok) {
-                      setChats((prev) => prev.filter((x) => x.id !== confirmDeleteChatTarget.id));
+                      setChats((prev) => prev.map((x) => x.id === confirmDeleteChatTarget.id
+                        ? { ...x, hiddenForEveryoneAt: new Date().toISOString(), hiddenByKey: 'owner' }
+                        : x));
                       setConfirmDeleteChatTarget(null);
-                      showToast('success', isEn ? 'Message deleted successfully.' : 'تم حذف الرسالة بنجاح.');
+                      showToast('success', isEn ? 'Message hidden and kept for recovery.' : 'أُخفيت الرسالة وبقيت محفوظة للاستعادة.');
                     } else {
                       showToast('error', res.error || (isEn ? 'Could not delete the message.' : 'تعذر حذف الرسالة.'));
                     }
                   }}
                   className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
-                  {moderationBusy ? (isEn ? 'Deleting...' : 'جاري الحذف...') : isEn ? 'Delete message permanently' : 'حذف الرسالة نهائياً'}
+                  {moderationBusy ? (isEn ? 'Hiding...' : 'جاري الإخفاء...') : isEn ? 'Hide and keep recoverable' : 'إخفاء مع الاحتفاظ للاستعادة'}
                 </button>
               </div>
             </motion.div>

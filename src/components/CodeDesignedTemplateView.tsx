@@ -23,6 +23,8 @@ import { CellSelectionBar } from './CellSelectionBar';
 import { SuggestionInput } from './SuggestionInput';
 import { copyTextToClipboard } from '../utils/bulkExport';
 import { adaptExcelStyleForTemplate, type ExcelTableStyleConfig } from '../utils/excelStyleConfig';
+import { useLanguage } from '../utils/i18n';
+import { toProviderFacingError } from '../utils/providerError';
 
 export const CodeDesignedTemplateView: React.FC<{
   templateTabId: string;
@@ -33,6 +35,9 @@ export const CodeDesignedTemplateView: React.FC<{
   /** Excel formatting chosen for this template in the Excel hub. */
   excelStyle?: ExcelTableStyleConfig;
 }> = ({ templateTabId, definition, onNotify, preview = false, excelStyle }) => {
+  const { language, dir } = useLanguage();
+  const isEn = language === 'en';
+  const tr = (ar: string, en: string) => isEn ? en : ar;
   const storageKey = `balaghat_code_template_${templateTabId}_v1`;
   const [values, setValues] = useState<Record<string, Record<string, string>>>(() => {
     if (preview) return {};
@@ -54,7 +59,7 @@ export const CodeDesignedTemplateView: React.FC<{
     try {
       localStorage.setItem(storageKey, JSON.stringify(values));
     } catch {
-      onNotify?.('error', 'مساحة التخزين المحلية ممتلئة؛ احذف بعض الصور.');
+      onNotify?.('error', tr('مساحة التخزين المحلية ممتلئة؛ احذف بعض الصور.', 'Local storage is full; delete some photos.'));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [values, storageKey]);
@@ -84,12 +89,14 @@ export const CodeDesignedTemplateView: React.FC<{
       return true;
     });
     if (valid.length === 0) {
-      onNotify?.('error', 'لا توجد خلايا قابلة للتطبيق (تحقق أن القيمة رقمية للأعمدة الرقمية).');
+      onNotify?.('error', tr('لا توجد خلايا قابلة للتطبيق (تحقق أن القيمة رقمية للأعمدة الرقمية).', 'No applicable cells. Check that values in number columns are numeric.'));
       return;
     }
     const { values: next, changed } = applyAssignmentsToStringGrid(values, valid);
     setValues(next);
-    onNotify?.('success', `${verb} ${changed} خلية في قالب «${definition.name}» وحُفظت محلياً.`);
+    onNotify?.('success', isEn
+      ? `${verb} ${changed} cell(s) in template “${definition.name}” and saved locally.`
+      : `${verb} ${changed} خلية في قالب «${definition.name}» وحُفظت محلياً.`);
   };
 
   const setValue = (row: string, colId: string, value: string) => {
@@ -102,6 +109,7 @@ export const CodeDesignedTemplateView: React.FC<{
       const blob = await exportCodeTemplateToExcelBlob({
         definition,
         values,
+        language,
         styleConfig: adaptExcelStyleForTemplate(excelStyle, {
           name: definition.page?.title || definition.name,
           labels: [
@@ -112,9 +120,9 @@ export const CodeDesignedTemplateView: React.FC<{
         }),
       });
       triggerBlobDownload(blob, `${definition.name}.xlsx`);
-      onNotify?.('success', 'تم تصدير Excel للقالب المصمم بالكود.');
+      onNotify?.('success', tr('تم تصدير Excel للقالب المصمم بالكود.', 'Code-designed template exported to Excel.'));
     } catch {
-      onNotify?.('error', 'تعذر تصدير Excel.');
+      onNotify?.('error', tr('تعذر تصدير Excel.', 'Could not export Excel.'));
     } finally {
       setExporting(false);
     }
@@ -196,7 +204,7 @@ export const CodeDesignedTemplateView: React.FC<{
   };
   const indicatorsSection = definition.indicators.length > 0 ? (
 <div data-testid="code-template-indicators" className="glass-surface rounded-2xl p-4 space-y-2">
-          <div className="text-xs font-bold">المؤشرات</div>
+          <div className="text-xs font-bold">{tr('المؤشرات', 'Indicators')}</div>
           <div className="flex flex-wrap gap-2">
             {definition.indicators.map((ind, idx) => {
               const col = definition.columns.find((c) => c.name === ind.column || c.id === ind.column);
@@ -219,11 +227,16 @@ export const CodeDesignedTemplateView: React.FC<{
   const tableSection = (
     <div className="space-y-3">
       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-        تحديد متعدد: Ctrl+نقرة لإضافة خلايا، Shift+نقرة لنطاق، نقرة على عنوان عمود لتحديده كاملاً،
-        وعلى اسم الصف لتحديده كاملاً — ثم نسخ/تعبئة/لصق/مسح من الشريط. أثناء الكتابة تظهر قيم سابقة لنفس العمود كاقتراحات.
+        {tr(
+          'تحديد متعدد: Ctrl+نقرة لإضافة خلايا، Shift+نقرة لنطاق، نقرة على عنوان عمود لتحديده كاملاً، وعلى اسم الصف لتحديده كاملاً — ثم نسخ/تعبئة/لصق/مسح من الشريط. أثناء الكتابة تظهر قيم سابقة لنفس العمود كاقتراحات.',
+          'Multi-select: Ctrl-click to add cells, Shift-click to select a range, click a column heading to select the column, or a row label to select the row. Then copy, fill/paste, or clear from the toolbar. Previous values in the same column appear as you type.'
+        )}
       </p>
       <CellSelectionBar
         count={cellSelection.size}
+        unitLabel={tr('خلية', 'cell(s)')}
+        fillPlaceholder={tr('قيمة التعبئة / الصق هنا', 'Fill value / paste here')}
+        hint={tr('يمكن لصق شبكة TSV مباشرة في التحديد.', 'A TSV grid can be pasted directly into the selection.')}
         fillSuggestions={
           selectionCoords(cellSelection).length > 0 &&
           new Set(selectionCoords(cellSelection).map((c) => c.col)).size === 1 &&
@@ -241,7 +254,9 @@ export const CodeDesignedTemplateView: React.FC<{
             editableColumns[c] ? values[rows[r]]?.[editableColumns[c].id] ?? '' : ''
           );
           void copyTextToClipboard(tsv).then((ok) =>
-            onNotify?.(ok ? 'success' : 'error', ok ? `تم نسخ ${cellSelection.size} خلية (TSV يصلح للصق في Excel).` : 'تعذر النسخ.')
+            onNotify?.(ok ? 'success' : 'error', ok
+              ? (isEn ? `Copied ${cellSelection.size} cell(s) (TSV, ready to paste into Excel).` : `تم نسخ ${cellSelection.size} خلية (TSV يصلح للصق في Excel).`)
+              : tr('تعذر النسخ.', 'Could not copy.'))
           );
         }}
         onFill={(value) => {
@@ -255,10 +270,10 @@ export const CodeDesignedTemplateView: React.FC<{
               colKeys: editableColumns.map((c) => c.id),
               selection: cellSelection,
             }),
-            'تمت تعبئة/لصق'
+            tr('تمت تعبئة/لصق', 'Filled/pasted')
           );
         }}
-        onClearCells={() => applyCellAssignments(selectedAssignments(''), 'تم مسح')}
+        onClearCells={() => applyCellAssignments(selectedAssignments(''), tr('تم مسح', 'Cleared'))}
         onDeselect={() => setCellSelection(new Set())}
       />
 
@@ -270,11 +285,11 @@ export const CodeDesignedTemplateView: React.FC<{
                 <button
                   type="button"
                   data-testid="code-template-select-all-btn"
-                  title="تحديد كل الخلايا القابلة للتحرير"
+                  title={tr('تحديد كل الخلايا القابلة للتحرير', 'Select all editable cells')}
                   onClick={() => setCellSelection(cellsToSelection(allCells(rows.length, editableColumns.length)))}
                   className="hover:underline"
                 >
-                  الصف / المنطقة ☐
+                  {tr('الصف / المنطقة ☐', 'Row / area ☐')}
                 </button>
               </th>
               {definition.columns.map((col) => {
@@ -285,7 +300,7 @@ export const CodeDesignedTemplateView: React.FC<{
                       <button
                         type="button"
                         data-testid={`code-template-select-column-${col.id}`}
-                        title={`تحديد عمود «${col.name}» كاملاً`}
+                        title={isEn ? `Select entire column “${col.name}”` : `تحديد عمود «${col.name}» كاملاً`}
                         onClick={() => setCellSelection(cellsToSelection(columnCells(editableIdx, rows.length)))}
                         className="hover:underline"
                       >
@@ -306,7 +321,7 @@ export const CodeDesignedTemplateView: React.FC<{
                   <button
                     type="button"
                     data-testid={`code-template-select-row-${rowIdx}`}
-                    title={`تحديد صف «${rowLabel}» كاملاً`}
+                    title={isEn ? `Select entire row “${rowLabel}”` : `تحديد صف «${rowLabel}» كاملاً`}
                     onClick={() => setCellSelection(cellsToSelection(rowCells(rowIdx, editableColumns.length)))}
                     className="hover:underline"
                   >
@@ -347,14 +362,14 @@ export const CodeDesignedTemplateView: React.FC<{
                               void compressPhotoToDataUrl(file)
                                 .then((dataUrl) => setValue(rowLabel, col.id, dataUrl))
                                 .catch((err: unknown) =>
-                                  onNotify?.('error', err instanceof Error ? err.message : 'تعذر حفظ الصورة.')
+                                  onNotify?.('error', toProviderFacingError(err, tr('تعذر حفظ الصورة.', 'Could not save the image.'), isEn))
                                 );
                             }}
                           />
                           {value.startsWith('data:image/') ? (
                             <span className="inline-flex items-center gap-1">
                               <img src={value} alt={`${col.name} ${rowLabel}`} className="w-10 h-10 object-cover rounded" />
-                              <button type="button" aria-label={`حذف ${col.name} ${rowLabel}`} onClick={() => setValue(rowLabel, col.id, '')} className="p-1 text-rose-500">
+                              <button type="button" aria-label={isEn ? `Delete ${col.name} ${rowLabel}` : `حذف ${col.name} ${rowLabel}`} onClick={() => setValue(rowLabel, col.id, '')} className="p-1 text-rose-500">
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </span>
@@ -364,7 +379,7 @@ export const CodeDesignedTemplateView: React.FC<{
                               onClick={() => fileInputs.current[inputKey]?.click()}
                               className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-bold text-sky-700 dark:text-sky-300"
                             >
-                              <Camera className="w-3.5 h-3.5" /> رفع صورة
+                              <Camera className="w-3.5 h-3.5" /> {tr('رفع صورة', 'Upload photo')}
                             </button>
                           )}
                         </>
@@ -409,7 +424,7 @@ export const CodeDesignedTemplateView: React.FC<{
   const sections = page?.sections?.length ? page.sections : defaultSections;
 
   return (
-    <div data-testid="code-template-view" className="space-y-4">
+    <div data-testid="code-template-view" className="space-y-4" dir={dir} lang={language}>
       <div className={`rounded-2xl p-4 flex flex-wrap items-center gap-3 text-white bg-gradient-to-l ${themeAccent}`}>
         <div className="text-sm font-extrabold">{page?.title || definition.name}</div>
         {(page?.subtitle || definition.description) && (
@@ -423,7 +438,7 @@ export const CodeDesignedTemplateView: React.FC<{
           className="accent-btn ms-auto inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>{exporting ? 'جاري التصدير…' : 'تصدير Excel'}</span>
+          <span>{exporting ? tr('جاري التصدير…', 'Exporting…') : tr('تصدير Excel', 'Export Excel')}</span>
         </button>)}
       </div>
 

@@ -61,7 +61,7 @@ const VALID_CURSOR_STYLES = new Set<CustomCursorStyle>(
   CUSTOM_CURSOR_OPTIONS.map((o) => o.id)
 );
 
-export const DEFAULT_CUSTOM_CURSOR_STYLE: CustomCursorStyle = 'ethereal-orb';
+export const DEFAULT_CUSTOM_CURSOR_STYLE: CustomCursorStyle = 'system';
 
 export function sanitizeCursorStyle(
   input: unknown,

@@ -24,6 +24,9 @@ import {
 } from 'lucide-react';
 import {
   formatLogsForTextExport,
+  getActivityLogDirection,
+  localizeActivityFieldLabel,
+  localizeActivityTitle,
   type ActivityActionType,
   type ActivityLogEntry,
 } from '../utils/activityLog';
@@ -33,7 +36,8 @@ import {
   createActivityLogsExcelBlob,
   triggerDownloadFromBlob,
 } from '../utils/bulkExport';
-import { formatArabicRelativeTime } from '../utils/relativeTime';
+import { formatRelativeTimeLocalized } from '../utils/relativeTime';
+import { useLanguage } from '../utils/i18n';
 import type { PendingSaveFileRequest } from './SaveFileAsModal';
 
 type ActivitySortOption = 'newest' | 'oldest' | 'action';
@@ -57,6 +61,9 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
   onDeleteLogs,
   onNotify,
 }) => {
+  const { language } = useLanguage();
+  const isEn = language === 'en';
+  const L = (ar: string, en: string) => (isEn ? en : ar);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedAction, setSelectedAction] = useState<ActivityActionType | 'all'>('all');
   const [sortBy, setSortBy] = useState<ActivitySortOption>('newest');
@@ -167,32 +174,32 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
 
   const handleCopyText = async () => {
     const target = selectedLogs.length > 0 ? selectedLogs : filteredLogs;
-    const text = formatLogsForTextExport(target);
+    const text = formatLogsForTextExport(target, language);
     const ok = await copyTextToClipboard(text);
     if (ok) {
       showNotice(
         selectedLogs.length > 0
-          ? `تم نسخ ${selectedLogs.length} نشاطات محددة إلى الحافظة.`
-          : 'تم نسخ سجل النشاطات إلى الحافظة بنجاح.'
+          ? L(`تم نسخ ${selectedLogs.length} نشاطًا محددًا إلى الحافظة.`, `Copied ${selectedLogs.length} selected activities to the clipboard.`)
+          : L('تم نسخ سجل النشاط بنجاح إلى الحافظة.', 'Activity log copied to the clipboard.')
       );
     } else {
-      showNotice('تعذر النسخ التلقائي — استخدم أزرار التصدير.', 'error');
+      showNotice(L('تعذر النسخ تلقائيًا؛ استخدم أزرار التصدير.', 'Automatic copy failed; use the export buttons.'), 'error');
     }
   };
 
   const handleDownloadTextFile = () => {
     const target = selectedLogs.length > 0 ? selectedLogs : filteredLogs;
     if (target.length === 0) return;
-    const text = formatLogsForTextExport(target);
-    const defaultFilename = `سجل_النشاطات_${new Date().toISOString().slice(0, 10)}.txt`;
+    const text = formatLogsForTextExport(target, language);
+    const defaultFilename = `${isEn ? 'activity_log' : 'سجل_النشاطات'}_${new Date().toISOString().slice(0, 10)}.txt`;
     const downloadBlob = (filename: string) => {
       triggerDownloadFromBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), filename);
-      showNotice(`تم تنزيل ملف "${filename}" (${target.length} سجل).`);
+      showNotice(L(`تم تنزيل الملف «${filename}» (${target.length} سجل).`, `Downloaded “${filename}” (${target.length} records).`));
     };
 
     if (onRequestSaveFile) {
       onRequestSaveFile({
-        title: 'حفظ سجل النشاطات (.txt)',
+        title: L('حفظ سجل النشاط (.txt)', 'Save activity log (.txt)'),
         defaultFilename,
         extension: 'txt',
         onConfirm: downloadBlob,
@@ -204,16 +211,16 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
 
   const handleExportExcel = async (targetLogs: ActivityLogEntry[]) => {
     if (targetLogs.length === 0) return;
-    const defaultFilename = `سجل_النشاطات_${new Date().toISOString().slice(0, 10)}.xlsx`;
+    const defaultFilename = `${isEn ? 'activity_log' : 'سجل_النشاطات'}_${new Date().toISOString().slice(0, 10)}.xlsx`;
     const run = async (filename: string) => {
-      const blob = await createActivityLogsExcelBlob(targetLogs);
+      const blob = await createActivityLogsExcelBlob(targetLogs, isEn);
       triggerDownloadFromBlob(blob, filename);
-      showNotice(`تم تصدير ${targetLogs.length} سجل إلى ملف Excel.`);
+      showNotice(L(`تم تصدير ${targetLogs.length} سجلًا إلى Excel.`, `Exported ${targetLogs.length} records to Excel.`));
     };
 
     if (onRequestSaveFile) {
       onRequestSaveFile({
-        title: 'تصدير سجل النشاطات إلى Excel (.xlsx)',
+        title: L('تصدير سجل النشاط إلى Excel (.xlsx)', 'Export activity log to Excel (.xlsx)'),
         defaultFilename,
         extension: 'xlsx',
         onConfirm: (finalFilename) => {
@@ -227,10 +234,10 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
 
   const handleExportCsv = (targetLogs: ActivityLogEntry[]) => {
     if (targetLogs.length === 0) return;
-    const defaultFilename = `سجل_النشاطات_${new Date().toISOString().slice(0, 10)}.csv`;
-    const blob = createActivityLogsCsvBlob(targetLogs);
+    const defaultFilename = `${isEn ? 'activity_log' : 'سجل_النشاطات'}_${new Date().toISOString().slice(0, 10)}.csv`;
+    const blob = createActivityLogsCsvBlob(targetLogs, isEn);
     triggerDownloadFromBlob(blob, defaultFilename);
-    showNotice(`تم تصدير ${targetLogs.length} سجل إلى ملف CSV.`);
+    showNotice(L(`تم تصدير ${targetLogs.length} سجلًا إلى CSV.`, `Exported ${targetLogs.length} records to CSV.`));
   };
 
   const handleConfirmBulkDelete = () => {
@@ -242,14 +249,14 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
     onDeleteLogs(idsToDelete);
     setSelectedIds(new Set());
     setConfirmDeleteOpen(false);
-    showNotice(`تم حذف ${idsToDelete.length} سجلات نشاط محددة.`);
+    showNotice(L(`تم حذف ${idsToDelete.length} سجل نشاط محدد.`, `Deleted ${idsToDelete.length} selected activity records.`));
   };
 
   const copyWorkOrder = async (wo: string, id: string) => {
     const ok = await copyTextToClipboard(wo);
     if (ok) {
       setCopiedId(id);
-      showNotice(`تم نسخ رقم أمر العمل: ${wo}`);
+      showNotice(L(`تم نسخ رقم أمر العمل: ${wo}`, `Copied work order: ${wo}`));
       window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     }
   };
@@ -268,7 +275,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="activity-log-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-2.5 sm:p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-2.5 sm:p-4"
           onClick={onClose}
         >
           <motion.div
@@ -276,6 +283,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            dir={getActivityLogDirection(language)}
             className="glass-surface w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100"
             onClick={(e) => e.stopPropagation()}
           >
@@ -290,17 +298,17 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                     id="activity-log-title"
                     className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate"
                   >
-                    سجل النشاطات وتتبع التعديلات
+                    {L('سجل النشاط وتتبع التعديلات', 'Activity Log & Change Tracking')}
                   </h2>
                   <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">
-                    إدارة السجلات مع التحديد المتعدد والتصدير الجماعي والحذف والبحث الفوري
+                    {L('أدر السجلات بالتحديد المتعدد والتصدير الجماعي والحذف والبحث الفوري', 'Manage records with multi-select, bulk export, deletion, and instant search')}
                   </p>
                 </div>
               </div>
 
               <button
                 type="button"
-                aria-label="إغلاق نافذة سجل النشاطات"
+                aria-label={L('إغلاق نافذة سجل النشاط', 'Close activity log')}
                 onClick={onClose}
                 className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
               >
@@ -321,7 +329,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
                 <div className="relative flex-1 min-w-0">
                   <Search
-                    className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   />
                   <input
@@ -329,8 +337,8 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                     data-testid="activity-search-input"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="بحث برقم أمر العمل، الموقع، المقاول، أو المسؤول..."
-                    className="glass-subtle w-full min-h-[40px] rounded-xl pr-9 pl-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+                    placeholder={L('ابحث برقم أمر العمل أو الموقع أو المقاول أو المسؤول…', 'Search by work order, location, contractor, or operator…')}
+                    className="glass-subtle w-full min-h-[40px] rounded-xl ps-9 pe-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
                   />
                 </div>
 
@@ -341,7 +349,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                     className="glass-subtle inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-90 transition-opacity"
                   >
                     <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>نسخ</span>
+                    <span>{L('نسخ', 'Copy')}</span>
                   </button>
                   <button
                     type="button"
@@ -387,7 +395,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                     ) : (
                       <Square className="w-3.5 h-3.5" />
                     )}
-                    <span>{allFilteredSelected ? 'إلغاء تحديد الكل' : 'تحديد الكل المعروض'}</span>
+                    <span>{allFilteredSelected ? L('إلغاء تحديد الكل', 'Deselect all') : L('تحديد الكل المعروض', 'Select all shown')}</span>
                   </button>
 
                   <select
@@ -398,27 +406,27 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                       setSelectedAction(e.target.value as ActivityActionType | 'all')
                     }
                     className="glass-subtle rounded-xl px-2.5 py-1.5 min-h-[36px] text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none"
-                    aria-label="تصفية حسب نوع العملية"
+                    aria-label={L('تصفية حسب نوع الإجراء', 'Filter by action type')}
                   >
-                    <option value="all">كل العمليات ({counts.all})</option>
-                    <option value="create">إضافة فقط ({counts.create})</option>
-                    <option value="update">تعديل فقط ({counts.update})</option>
-                    <option value="delete">حذف فقط ({counts.delete})</option>
-                    <option value="import">استيراد فقط ({counts.import})</option>
+                    <option value="all">{L('كل الإجراءات', 'All actions')} ({counts.all})</option>
+                    <option value="create">{L('الإضافة فقط', 'Add only')} ({counts.create})</option>
+                    <option value="update">{L('التعديل فقط', 'Update only')} ({counts.update})</option>
+                    <option value="delete">{L('الحذف فقط', 'Delete only')} ({counts.delete})</option>
+                    <option value="import">{L('الاستيراد فقط', 'Import only')} ({counts.import})</option>
                   </select>
 
                   <div className="inline-flex items-center gap-1.5">
                     <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
                     <select
                       data-testid="activity-sort-select"
-                      aria-label="ترتيب سجل النشاطات"
+                      aria-label={L('ترتيب سجل النشاط', 'Sort activity log')}
                       value={sortBy}
                       onChange={(e) => setSortBy(e.target.value as ActivitySortOption)}
                       className="glass-subtle rounded-xl px-2.5 py-1.5 min-h-[36px] text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none"
                     >
-                      <option value="newest">الأحدث أولاً</option>
-                      <option value="oldest">الأقدم أولاً</option>
-                      <option value="action">حسب نوع الإجراء</option>
+                      <option value="newest">{L('الأحدث أولًا', 'Newest first')}</option>
+                      <option value="oldest">{L('الأقدم أولًا', 'Oldest first')}</option>
+                      <option value="action">{L('حسب نوع الإجراء', 'By action type')}</option>
                     </select>
                   </div>
 
@@ -434,7 +442,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                       className="inline-flex items-center gap-1 rounded-xl border border-slate-300/60 dark:border-white/15 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10"
                     >
                       <X className="w-3 h-3" />
-                      <span>مسح الفلاتر</span>
+                      <span>{L('مسح عوامل التصفية', 'Clear filters')}</span>
                     </button>
                   )}
                 </div>
@@ -449,7 +457,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                         : 'glass-subtle text-slate-700 dark:text-slate-300'
                     }`}
                   >
-                    الكل ({counts.all})
+                    {L('الكل', 'All')} ({counts.all})
                   </button>
                   <button
                     type="button"
@@ -460,7 +468,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                         : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
                     }`}
                   >
-                    إضافة ({counts.create})
+                    {L('إضافة', 'Add')} ({counts.create})
                   </button>
                   <button
                     type="button"
@@ -471,7 +479,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                         : 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25'
                     }`}
                   >
-                    تعديل ({counts.update})
+                    {L('تعديل', 'Update')} ({counts.update})
                   </button>
                   <button
                     type="button"
@@ -482,7 +490,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                         : 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/25'
                     }`}
                   >
-                    حذف ({counts.delete})
+                    {L('حذف', 'Delete')} ({counts.delete})
                   </button>
                   <button
                     type="button"
@@ -493,7 +501,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                         : 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25'
                     }`}
                   >
-                    استيراد ({counts.import})
+                    {L('استيراد', 'Import')} ({counts.import})
                   </button>
                 </div>
               </div>
@@ -506,13 +514,13 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                 >
                   <div className="flex items-center gap-2 text-xs font-bold">
                     <CheckSquare className="w-4 h-4 shrink-0" />
-                    <span className="font-mono-num">تم تحديد {selectedIds.size} سجل</span>
+                    <span className="font-mono-num">{L(`تم تحديد ${selectedIds.size} سجل`, `${selectedIds.size} selected`)}</span>
                     <button
                       type="button"
                       onClick={() => setSelectedIds(new Set())}
                       className="text-[11px] underline opacity-85 hover:opacity-100 mr-1 cursor-pointer"
                     >
-                      إلغاء التحديد
+                      {L('إلغاء التحديد', 'Clear selection')}
                     </button>
                   </div>
 
@@ -524,7 +532,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 min-h-[34px] text-xs font-bold shadow-xs cursor-pointer"
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5" />
-                      <span>تصدير المحدد Excel</span>
+                      <span>{L('تصدير المحدد إلى Excel', 'Export selected to Excel')}</span>
                     </button>
                     <button
                       type="button"
@@ -533,7 +541,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 text-white px-3 py-1.5 min-h-[34px] text-xs font-bold shadow-xs cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>CSV المحدد</span>
+                      <span>{L('تصدير المحدد إلى CSV', 'Export selected to CSV')}</span>
                     </button>
                     {onDeleteLogs && (
                       <button
@@ -543,7 +551,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 min-h-[34px] text-xs font-bold shadow-xs cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>حذف المحدد ({selectedIds.size})</span>
+                        <span>{L(`حذف المحدد (${selectedIds.size})`, `Delete selected (${selectedIds.size})`)}</span>
                       </button>
                     )}
                   </div>
@@ -559,7 +567,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                   <div className="flex items-center gap-2 font-bold text-rose-800 dark:text-rose-200">
                     <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
                     <span>
-                      تأكيد حذف {selectedIds.size} سجل نشاط نهائياً من السجل المحلي؟ لا يمكن التراجع.
+                      {L(`هل تريد حذف ${selectedIds.size} سجل نشاط نهائيًا من السجل المحلي؟ لا يمكن التراجع عن هذا الإجراء.`, `Permanently delete ${selectedIds.size} activity records from local storage? This cannot be undone.`)}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -568,7 +576,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                       onClick={() => setConfirmDeleteOpen(false)}
                       className="glass-subtle rounded-lg px-3 py-1.5 font-semibold"
                     >
-                      إلغاء
+                      {L('إلغاء', 'Cancel')}
                     </button>
                     <button
                       type="button"
@@ -576,7 +584,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                       onClick={handleConfirmBulkDelete}
                       className="rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-1.5 font-bold"
                     >
-                      تأكيد الحذف ({selectedIds.size})
+                      {L(`تأكيد الحذف (${selectedIds.size})`, `Confirm deletion (${selectedIds.size})`)}
                     </button>
                   </div>
                 </div>
@@ -589,10 +597,10 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                 <div className="glass-subtle py-16 text-center rounded-xl">
                   <AlertCircle className="w-8 h-8 text-slate-400 dark:text-slate-500 mx-auto mb-2" />
                   <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                    لا توجد نشاطات مسجلة مطابقة للبحث أو التصفية
+                    {L('لا توجد سجلات نشاط تطابق البحث أو عوامل التصفية.', 'No activity records match your search or filters.')}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    سيتم توثيق أي عملية جديدة (إضافة، تعديل، حذف، استيراد) تلقائياً هنا مع الطابع الزمني.
+                    {L('ستظهر هنا تلقائيًا أي إضافة أو تعديل أو حذف أو استيراد جديد مع طابعه الزمني.', 'New additions, updates, deletions, and imports will appear here automatically with their timestamps.')}
                   </p>
                 </div>
               ) : (
@@ -601,7 +609,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                   const isUpdate = item.action === 'update';
                   const isDelete = item.action === 'delete';
                   const isSelected = selectedIds.has(item.id);
-                  const relativeTime = formatArabicRelativeTime(item.timestamp);
+                  const relativeTime = formatRelativeTimeLocalized(item.timestamp, isEn);
 
                   const badgeColor = isCreate
                     ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
@@ -612,12 +620,12 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                     : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
 
                   const actionText = isCreate
-                    ? 'إضافة'
+                    ? L('إضافة', 'Add')
                     : isUpdate
-                    ? 'تعديل'
+                    ? L('تعديل', 'Update')
                     : isDelete
-                    ? 'حذف'
-                    : 'استيراد';
+                    ? L('حذف', 'Delete')
+                    : L('استيراد', 'Import');
 
                   return (
                     <div
@@ -634,7 +642,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                             <input
                               type="checkbox"
                               data-testid={`activity-checkbox-${item.id}`}
-                              aria-label={`تحديد النشاط ${item.title}`}
+                              aria-label={L(`تحديد النشاط ${item.title}`, `Select activity ${item.title}`)}
                               checked={isSelected}
                               onChange={() => toggleSelectOne(item.id)}
                               className="w-4 h-4 rounded border-slate-400 text-sky-600 focus:ring-sky-500 cursor-pointer"
@@ -651,8 +659,8 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                                 {!isCreate && !isUpdate && !isDelete && <Upload className="w-3 h-3" />}
                                 {actionText}
                               </span>
-                              <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 break-words">
-                                {item.title}
+                              <h3 dir="auto" className="text-xs font-bold text-slate-900 dark:text-slate-100 break-words">
+                                {localizeActivityTitle(item, isEn)}
                               </h3>
                             </div>
                           </div>
@@ -674,20 +682,20 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                       </div>
 
                       {/* Summary */}
-                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                      <p dir="auto" className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                         {item.summary}
                       </p>
 
                       {/* Clean metadata row (no decorative rounded-full badge clutter) */}
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-[11px] text-slate-600 dark:text-slate-300 border-t border-slate-200/50 dark:border-white/10">
                         <span className="inline-flex items-center gap-1.5 font-mono-num font-semibold text-slate-800 dark:text-slate-100">
-                          أمر العمل: {item.workOrder}
+                          <span>{L('أمر العمل:', 'Work order:')}</span> <span dir="ltr">{item.workOrder}</span>
                           <button
                             type="button"
                             data-testid={`activity-copy-wo-${item.id}`}
                             onClick={() => void copyWorkOrder(item.workOrder, item.id)}
                             className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-slate-400 hover:text-sky-500 transition-colors"
-                            title="نسخ رقم أمر العمل"
+                            title={L('نسخ رقم أمر العمل', 'Copy work order number')}
                           >
                             {copiedId === item.id ? (
                               <Check className="w-3.5 h-3.5 text-emerald-500" />
@@ -697,12 +705,12 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                           </button>
                         </span>
 
-                        {item.location && <span>الموقع: {item.location}</span>}
-                        {item.contractor && <span>المقاول: {item.contractor}</span>}
-                        {item.reportType && <span>النوع: {item.reportType}</span>}
+                        {item.location && <span><span>{L('الموقع:', 'Location:')}</span> <span dir="auto">{item.location}</span></span>}
+                        {item.contractor && <span><span>{L('المقاول:', 'Contractor:')}</span> <span dir="auto">{item.contractor}</span></span>}
+                        {item.reportType && <span><span>{L('النوع:', 'Type:')}</span> <span dir="auto">{item.reportType}</span></span>}
                         {item.operatorName && (
                           <span data-testid="activity-operator-badge" className="font-semibold text-sky-700 dark:text-sky-300">
-                            بواسطة: {item.operatorName} {item.operatorPhone ? `(${item.operatorPhone})` : ''}
+                            {L('بواسطة:', 'By:')} <span dir="auto">{item.operatorName}</span> {item.operatorPhone ? <span dir="ltr">({item.operatorPhone})</span> : ''}
                           </span>
                         )}
 
@@ -716,7 +724,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 dark:text-sky-400 hover:underline mr-auto"
                           >
                             <ExternalLink className="w-3 h-3" />
-                            عرض البلاغ
+                            {L('عرض البلاغ', 'View report')}
                           </button>
                         )}
                       </div>
@@ -725,7 +733,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                       {item.changes && item.changes.length > 0 && (
                         <div className="mt-2 rounded-lg border border-slate-200/70 dark:border-white/10 bg-black/5 dark:bg-black/25 p-2.5 space-y-1.5">
                           <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                            تفاصيل الحقول المعدّلة:
+                            {L('تفاصيل الحقول المعدّلة:', 'Changed fields:')}
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
                             {item.changes.map((ch, idx) => (
@@ -734,14 +742,14 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                                 className="flex items-center gap-1.5 rounded-lg border border-slate-200/60 dark:border-white/10 bg-white/60 dark:bg-slate-900/60 px-2 py-1 text-slate-700 dark:text-slate-300 min-w-0"
                               >
                                 <span className="font-semibold text-slate-900 dark:text-slate-100 shrink-0">
-                                  {ch.label}:
+                                  <span dir="auto">{localizeActivityFieldLabel(ch.field, ch.label, isEn)}:</span>
                                 </span>
                                 <span className="line-through text-slate-400 dark:text-slate-500 font-mono-num truncate">
-                                  {ch.oldValue}
+                                  <span dir="auto">{ch.oldValue}</span>
                                 </span>
                                 <ArrowLeft className="w-3 h-3 text-sky-500 shrink-0" />
                                 <span className="font-semibold text-emerald-700 dark:text-emerald-400 font-mono-num truncate">
-                                  {ch.newValue}
+                                  <span dir="auto">{ch.newValue}</span>
                                 </span>
                               </div>
                             ))}
@@ -757,14 +765,14 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
             {/* Footer */}
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-t border-slate-200/70 dark:border-white/10">
               <div className="text-xs text-slate-600 dark:text-slate-400 font-mono-num">
-                المعروض: <strong>{filteredLogs.length}</strong> من أصل <strong>{logs.length}</strong>
+                {L('المعروض:', 'Showing:')} <strong>{filteredLogs.length}</strong> {L('من أصل', 'of')} <strong>{logs.length}</strong>
               </div>
               <button
                 type="button"
                 onClick={onClose}
                 className="accent-btn rounded-xl px-4 py-2 min-h-[38px] text-xs font-semibold text-white cursor-pointer"
               >
-                إغلاق
+                {L('إغلاق', 'Close')}
               </button>
             </div>
           </motion.div>

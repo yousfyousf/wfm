@@ -5,6 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { buildFullBackupEnvelope } from './fullBackup.ts';
 import { createOwnerSessionStore } from './securityUtils.ts';
 import { hashDeviceSecret } from './telemetryStore.ts';
 import { WELCOME_PINNED_POST_ID, WELCOME_PINNED_POST_TEXT } from './socialStore.ts';
@@ -45,7 +46,7 @@ test(
     let child: ChildProcess | null = null;
     let serverLog = '';
 
-    const startServer = async () => {
+    const startServer = async (databaseUrl = 'not-a-postgres-url') => {
       serverLog = '';
       child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
         cwd: path.resolve(import.meta.dirname, '..'),
@@ -55,7 +56,8 @@ test(
           PORT: String(port),
           DATA_DIR: dataDir,
           DASHBOARD_SECRET_KEY: SIGNING_SECRET,
-          DATABASE_URL: '',
+          // Exercise the configuration/status mismatch without a DB connection.
+          DATABASE_URL: databaseUrl,
           SQL_HOST: '',
           SQL_USER: '',
           SQL_PASSWORD: '',
@@ -218,7 +220,8 @@ test(
       // system-status must warn clearly that no durable DB is configured.
       r = await call('GET', '/api/dashboard/system-status', undefined, ownerHeaders);
       assert.equal(r.status, 200, r.text);
-      assert.equal(r.json.databaseUrlConfigured, false);
+      assert.equal(r.json.databaseUrlConfigured, true);
+      assert.equal(r.json.sqlConfigured, false);
       assert.equal(r.json.durableStorageConfigured, false);
       assert.ok(String(r.json.persistenceWarning || '').includes('DATABASE_URL'));
 
@@ -263,8 +266,8 @@ test(
       backup.data.voiceSearchHistory.dev_sim = backup.data.voiceSearchHistory[publicId];
       delete backup.data.voiceSearchHistory[publicId];
 
-      // Delete these records after the backup. Ordinary sync honors the new
-      // tombstones; explicitly restoring this backup brings them back.
+      // Delete these records after the backup. Ordinary sync and ordinary
+      // backup restore must both honor the new tombstones.
       r = await call('DELETE', `/api/dashboard/users/${publicId}/reports/report_account_restore`, {
         mode: 'dashboard_and_user',
       }, ownerHeaders);
@@ -282,18 +285,50 @@ test(
       r = await call('DELETE', `/api/dashboard/posts/${normalPostId}`, undefined, ownerHeaders);
       assert.equal(r.status, 200, r.text);
 
-      r = await call('POST', '/api/dashboard/full-backup/restore', { backup }, ownerHeaders);
+      r = await call('POST', '/api/dashboard/full-backup/restore', {
+        backup,
+        restoreSelection: {
+          posts: [], comments: [], chats: [], templates: [], customerSync: [], media: [],
+          telemetryEvents: [], workspaceReports: [], notes: [],
+        },
+      }, ownerHeaders);
       assert.equal(r.status, 200, r.text);
       assert.ok(r.json.counts.userWorkspaces >= 1);
-      assert.ok(r.json.counts.customerSyncEntries >= 1);
+      assert.equal(r.json.counts.customerSyncEntries, 0, 'deleted customer is not revived without selection');
       r = await call('POST', '/api/workspace/restore', {
         operatorName: 'مستخدم المحاكاة', operatorPhone: '0553333333',
       }, operatorHeaders);
       assert.equal(r.status, 200, r.text);
-      assert.ok(r.json.reports.some((report: any) => report.id === 'report_account_restore'));
+      assert.ok(!r.json.reports.some((report: any) => report.id === 'report_account_restore'), 'ordinary restore keeps report tombstone');
       r = await call('GET', '/api/notes', undefined, operatorHeaders);
       assert.equal(r.status, 200, r.text);
-      assert.ok(r.json.notes.some((note: any) => note.id === 'note_account_restore'));
+      assert.ok(!r.json.notes.some((note: any) => note.id === 'note_account_restore'), 'ordinary restore keeps note tombstone');
+      r = await call('POST', '/api/customer-sync/diff', {
+        deviceId: 'dev_sim', operatorName: 'مستخدم المحاكاة', operatorPhone: '0553333333', knownVersion: 0,
+      }, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.ok(!r.json.incoming.some((record: any) => record.key === 'customer_account_restore'), 'ordinary restore keeps customer tombstone');
+      r = await call('GET', '/api/dashboard/posts', undefined, ownerHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.ok(!r.json.posts.some((p: any) => p.id === normalPostId), 'ordinary restore keeps post tombstone');
+
+      r = await call('POST', '/api/dashboard/full-backup/restore', {
+        backup,
+        restoreSelection: {
+          posts: [], comments: [], chats: [], templates: [], customerSync: ['customer_account_restore'], media: [],
+          telemetryEvents: [], workspaceReports: [], notes: [],
+        },
+      }, ownerHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.json.explicitRestoreSelections, 1);
+      r = await call('POST', '/api/workspace/restore', {
+        operatorName: 'مستخدم المحاكاة', operatorPhone: '0553333333',
+      }, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.ok(!r.json.reports.some((report: any) => report.id === 'report_account_restore'), 'unselected report tombstone remains after selective restore');
+      r = await call('GET', '/api/notes', undefined, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.ok(!r.json.notes.some((note: any) => note.id === 'note_account_restore'), 'unselected note tombstone remains after selective restore');
       r = await call('GET', '/api/voice-search-history', undefined, operatorHeaders);
       assert.equal(r.status, 200, r.text);
       assert.ok(r.json.history.some((item: any) => item.id === 'voice_account_restore'));
@@ -303,7 +338,7 @@ test(
       assert.equal(r.status, 200, r.text);
       assert.ok(r.json.incoming.some((record: any) => record.key === 'customer_account_restore'));
       r = await call('GET', '/api/dashboard/posts', undefined, ownerHeaders);
-      assert.ok(r.json.posts.some((p: any) => p.id === normalPostId), 'deleted post is restored from backup');
+      assert.ok(!r.json.posts.some((p: any) => p.id === normalPostId), 'unselected post tombstone remains after selective restore');
 
       // ---- Republish without DATABASE_URL: DATA_DIR wiped entirely. ----
       await stopServer();
@@ -387,6 +422,53 @@ test(
       assert.ok(
         r.json.posts.some((p: any) => p.id === normalPostId),
         'normal post restored from backup'
+      );
+
+      // A syntactically configured local-only SQL endpoint must fail the full
+      // archive read clearly; port 1 is deliberately closed and never reaches
+      // a live database.
+      await stopServer();
+      await startServer('postgresql://test:test@127.0.0.1:1/wfm');
+      ownerHeaders = { authorization: `Bearer ${mintOwnerToken()}` };
+      r = await call('GET', '/api/dashboard/full-backup', undefined, ownerHeaders);
+      assert.equal(r.status, 503, r.text);
+      assert.match(r.text, /تعذر إنشاء النسخة كاملة/);
+
+      const neverMergedPostId = 'post_sql_restore_must_fail_first';
+      const selectedSqlBackup = buildFullBackupEnvelope({
+        appVersion: 'test',
+        data: {
+          posts: [{
+            id: neverMergedPostId,
+            authorKey: 'owner',
+            authorName: 'Owner',
+            text: 'Must not merge when selected SQL restore fails',
+            createdAt: '2026-12-20T12:00:00.000Z',
+            updatedAt: '2026-12-20T12:00:00.000Z',
+          }],
+          telemetryEvents: {
+            events: [{
+              id: 'sql_777', sqlRowId: 777, deviceId: 'restore-device', operatorName: 'Restore user',
+              operatorPhone: null, actionSummary: 'Selected SQL archive event', actionType: 'UPDATE',
+              version: '2.0.95', timestamp: '2026-12-20T12:00:00.000Z', ip: null,
+            }],
+            deletedIds: [],
+          },
+        },
+      });
+      r = await call('POST', '/api/dashboard/full-backup/restore', {
+        backup: selectedSqlBackup,
+        restoreSelection: { posts: [neverMergedPostId], telemetryEvents: ['sql_777'] },
+      }, ownerHeaders);
+      assert.equal(r.status, 503, r.text);
+      assert.equal(r.json.code, 'telemetry_sql_restore_failed');
+      assert.match(r.json.error, /لم يبدأ دمج بقية بيانات النسخة/);
+      r = await call('GET', '/api/dashboard/posts', undefined, ownerHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(
+        r.json.posts.some((post: any) => post.id === neverMergedPostId),
+        false,
+        'a selected SQL restore failure must happen before other stores merge'
       );
     } finally {
       await stopServer();

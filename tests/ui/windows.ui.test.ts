@@ -93,9 +93,9 @@ describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 â
           onClose: () => {},
         })
       );
-      expect(modalHtml).toContain('data-testid="cursor-settings-panel"');
-      expect(modalHtml).toContain('data-testid="appearance-cursor-wameed-mini"');
-      expect(modalHtml).toContain('data-testid="appearance-cursor-soft-ring"');
+      expect(modalHtml).not.toContain('data-testid="cursor-settings-panel"');
+      expect(modalHtml).not.toContain('data-testid="appearance-cursor-wameed-mini"');
+      expect(modalHtml).not.toContain('data-testid="appearance-cursor-soft-ring"');
     });
   });
 
@@ -350,4 +350,3 @@ describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 â
     expect(gitAttributes).toContain('*.ico binary');
   });
 });
-

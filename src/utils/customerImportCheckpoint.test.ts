@@ -45,9 +45,9 @@ test('63-file import interrupted after 10 resumes only the remaining 53, never r
 
 test('import parallelism scales with cores and memory, UI headroom kept', () => {
   assert.equal(importWorkerCount(20, 64), 8);
-  assert.equal(importWorkerCount(20, 8), 8);
-  assert.equal(importWorkerCount(8, 4), 4);
+  assert.equal(importWorkerCount(20, 8), 6);
+  assert.equal(importWorkerCount(8, 4), 2);
   assert.equal(importWorkerCount(4, undefined), 2);
-  assert.equal(importWorkerCount(2, 2), 2);
-  assert.equal(importWorkerCount(1, undefined), 2);
+  assert.equal(importWorkerCount(2, 2), 1);
+  assert.equal(importWorkerCount(1, undefined), 1);
 });

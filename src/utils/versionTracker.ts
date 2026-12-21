@@ -196,6 +196,76 @@ export function pickNewestTimestamp(...values: Array<string | undefined | null>)
   return best ? best.raw : '';
 }
 
+function isTrustedPreviewAssetUrl(rawUrl: unknown, repo: string): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'github.com') {
+      return parsed.pathname.toLowerCase().startsWith(`/${repo.toLowerCase()}/releases/download/`);
+    }
+    return host === 'objects.githubusercontent.com' || host === 'release-assets.githubusercontent.com';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Selects the newest published preview release that has usable Windows and
+ * Android installers. Incomplete/draft entries must never advertise a build.
+ */
+export function selectLatestCompletePreviewRelease(
+  releases: unknown,
+  repo = LOCKED_UPDATE_REPO
+): Record<string, unknown> | null {
+  if (!Array.isArray(releases)) return null;
+  const candidates = releases.flatMap((raw, index) => {
+    if (!raw || typeof raw !== 'object') return [];
+    const release = raw as Record<string, unknown>;
+    const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
+    const name = typeof release.name === 'string' ? release.name : '';
+    const version = extractSemver(tag) || extractSemver(name);
+    const publishedAt = typeof release.published_at === 'string' ? release.published_at : '';
+    const assets = Array.isArray(release.assets)
+      ? (release.assets as Array<Record<string, unknown>>)
+      : [];
+    const setup = assets.find((asset) => /setup.*\.exe$/i.test(String(asset.name || '')));
+    const apk = assets.find((asset) => /\.apk$/i.test(String(asset.name || '')));
+    const hasUsableAsset = (asset: Record<string, unknown> | undefined) =>
+      Boolean(
+        asset &&
+        typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0 &&
+        isTrustedPreviewAssetUrl(asset.browser_download_url, repo)
+      );
+    if (
+      release.prerelease !== true ||
+      release.draft !== false ||
+      !version ||
+      !parseReleaseTimestamp(publishedAt) ||
+      !hasUsableAsset(setup) ||
+      !hasUsableAsset(apk)
+    ) return [];
+    const assetTimestamps = assets.flatMap((asset) => [
+      typeof asset.updated_at === 'string' ? asset.updated_at : undefined,
+      typeof asset.created_at === 'string' ? asset.created_at : undefined,
+    ]);
+    const newestTimestamp = pickNewestTimestamp(
+      typeof release.updated_at === 'string' ? release.updated_at : undefined,
+      publishedAt,
+      ...assetTimestamps
+    );
+    return [{ release, version, index, timestampMs: parseReleaseTimestamp(newestTimestamp)?.ms || 0 }];
+  });
+  candidates.sort((a, b) => {
+    const versionOrder = compareVersions(a.version, b.version);
+    if (versionOrder !== 0) return versionOrder;
+    if (a.timestampMs !== b.timestampMs) return b.timestampMs - a.timestampMs;
+    return a.index - b.index;
+  });
+  return candidates[0]?.release || null;
+}
+
 /**
  * Compares local and remote publish/update timestamps safely.
  * - If both have time precision, compares full epoch milliseconds (with 1s tolerance).
@@ -378,11 +448,17 @@ export async function fetchRemoteVersionJson(options?: {
       releaseTag?: string;
       channel?: UpdateChannel;
       isPrerelease?: boolean;
+      hasUpdate?: boolean;
     }>(`/api/github-updates${querySuffix}`, {
       timeoutMs: 6_000,
     });
     const json = outcome.data;
-    if (outcome.ok && json?.ok !== false && json?.latestVersion) {
+    if (
+      outcome.ok &&
+      json?.ok !== false &&
+      json?.latestVersion &&
+      (channel !== 'preview' || (json.channel === 'preview' && json.isPrerelease === true))
+    ) {
       // The cloud proxy can answer ok with the caller's own version when
       // its GitHub API access is rate-limited; that stale answer must not
       // cancel a known newer update. Only accept it when it is actually
@@ -422,9 +498,7 @@ export async function fetchRemoteVersionJson(options?: {
       );
       if (!releasesRes.ok) return null;
       const releases = (await releasesRes.json()) as Array<Record<string, unknown>>;
-      const release = Array.isArray(releases)
-        ? releases.find((candidate) => candidate.prerelease === true && candidate.draft !== true)
-        : undefined;
+      const release = selectLatestCompletePreviewRelease(releases, repo);
       if (!release) return null;
       const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
       const name = typeof release.name === 'string' ? release.name : tag;

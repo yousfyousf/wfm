@@ -236,6 +236,9 @@ export const ComprehensiveAnalyticsView: React.FC<
   const { language, isRtl, t } = useLanguage();
   const isEn = language === 'en';
   const unitMin = isEn ? 'm' : 'د';
+  const unspecifiedLabel = isEn ? 'Unspecified' : 'غير محدد';
+  const displayContractorName = (name: string) =>
+    isEn && name === 'غير محدد' ? unspecifiedLabel : name;
   const effectiveThreshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
   const [scope, setScope] = useState<'all' | 'month'>('all');
   const [selectedContractor, setSelectedContractor] = useState<string>('');
@@ -517,7 +520,7 @@ export const ComprehensiveAnalyticsView: React.FC<
       const rows = scopedReports.map((rec) => ({
         recordId: rec.id,
         date: rec.operationDate,
-        location: rec.location || 'غير محدد',
+        location: rec.location || unspecifiedLabel,
         dailyQuantity: rec.consumption ?? 0,
         effectiveReading: rec.readingAfter ?? null,
         isCarriedForward: false,
@@ -578,7 +581,7 @@ export const ComprehensiveAnalyticsView: React.FC<
     >();
 
     for (const row of carry.rows) {
-      const loc = row.location || 'غير محدد';
+      const loc = row.location || unspecifiedLabel;
       const prev = byLocMap.get(loc) || {
         location: loc,
         totalQuantity: 0,
@@ -616,8 +619,8 @@ export const ComprehensiveAnalyticsView: React.FC<
     const dailySeriesMap = new Map<string, Record<string, number | string>>();
     const locationSet = new Set<string>();
     for (const row of carry.rows) {
-      const d = row.date || 'غير محدد';
-      const loc = row.location || 'غير محدد';
+      const d = row.date || unspecifiedLabel;
+      const loc = row.location || unspecifiedLabel;
       locationSet.add(loc);
       const existing = dailySeriesMap.get(d) || { date: d };
       const prevVal = typeof existing[loc] === 'number' ? (existing[loc] as number) : 0;
@@ -636,7 +639,7 @@ export const ComprehensiveAnalyticsView: React.FC<
       dailyTimeSeries,
       allLocations,
     };
-  }, [activeFormModel.mode, activeTemplate?.customColumns, activeTemplate?.kind, scopedReports]);
+  }, [activeFormModel.mode, activeTemplate?.customColumns, activeTemplate?.kind, scopedReports, unspecifiedLabel]);
 
   const customTemplateAnalytics = useMemo(() => {
     if (activeFormModel.mode !== 'custom_template') return null;
@@ -681,7 +684,7 @@ export const ComprehensiveAnalyticsView: React.FC<
       } else {
         keyVal = rec.reportType?.trim() || '';
       }
-      const key = keyVal || (isEn ? 'Unspecified' : 'غير محدد');
+      const key = keyVal || unspecifiedLabel;
       groupCounts.set(key, (groupCounts.get(key) ?? 0) + 1);
     }
 
@@ -701,18 +704,18 @@ export const ComprehensiveAnalyticsView: React.FC<
         activeFormModel.isCoreVisible('تاريخ الإسناد') ||
         activeFormModel.isCoreVisible('وقت إسناد العملية'),
     };
-  }, [activeFormModel, activeTemplate?.columnTitles, scopedReports, isEn]);
+  }, [activeFormModel, activeTemplate?.columnTitles, scopedReports, isEn, unspecifiedLabel]);
 
   const reportTypeData = useMemo(() => {
     const counts = new Map<string, number>();
     for (const r of scopedReports) {
-      const key = r.reportType.trim() || 'غير محدد';
+      const key = r.reportType.trim() || unspecifiedLabel;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     return Array.from(counts.entries())
       .map(([name, value]) => ({ name, value }))
       .sort((a, b) => b.value - a.value);
-  }, [scopedReports]);
+  }, [scopedReports, unspecifiedLabel]);
 
   const contractorPerformance = useMemo(
     () =>
@@ -727,10 +730,17 @@ export const ComprehensiveAnalyticsView: React.FC<
   const contractorPieData = useMemo(
     () =>
       contractorPerformance.map((item) => ({
-        name: item.contractor,
+        name: displayContractorName(item.contractor),
         value: item.totalReports,
       })),
-    [contractorPerformance]
+    [contractorPerformance, isEn]
+  );
+  const contractorPerformanceForDisplay = useMemo(
+    () => contractorPerformance.map((item) => ({
+      ...item,
+      contractor: displayContractorName(item.contractor),
+    })),
+    [contractorPerformance, isEn]
   );
 
   const contractorNames = useMemo(
@@ -757,13 +767,13 @@ export const ComprehensiveAnalyticsView: React.FC<
     );
     const counts = new Map<string, number>();
     for (const r of matching) {
-      const k = r.reportType.trim() || 'غير محدد';
+      const k = r.reportType.trim() || unspecifiedLabel;
       counts.set(k, (counts.get(k) ?? 0) + 1);
     }
     return Array.from(counts.entries())
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count);
-  }, [scopedReports, activeContractorName]);
+  }, [scopedReports, activeContractorName, unspecifiedLabel]);
 
   const availableYears = useMemo(() => {
     const set = new Set<string>([String(new Date().getFullYear())]);
@@ -851,6 +861,7 @@ export const ComprehensiveAnalyticsView: React.FC<
     <motion.section
       data-testid="comprehensive-analytics-view"
       data-analytics-mode={activeFormModel.mode}
+      dir={isRtl ? 'rtl' : 'ltr'}
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
@@ -1952,7 +1963,7 @@ export const ComprehensiveAnalyticsView: React.FC<
               ) : (
                 contractorNames.map((name) => (
                   <option key={name} value={name}>
-                    {name}
+                    {displayContractorName(name)}
                   </option>
                 ))
               )}
@@ -2065,17 +2076,17 @@ export const ComprehensiveAnalyticsView: React.FC<
                   {isCustomTpl
                     ? isEn
                       ? `Breakdown for ${activeContractorName}:`
-                      : `توزيع ${recordNounPlural} لـ ${activeContractorName}:`
+                      : `توزيع ${recordNounPlural} لـ ${displayContractorName(activeContractorName)}:`
                     : isEn
-                    ? `Breakdown for ${activeContractorName}:`
-                    : `توزيع ${recordNounPlural} لـ ${activeContractorName}:`}
+                    ? `Breakdown for ${displayContractorName(activeContractorName)}:`
+                    : `توزيع ${recordNounPlural} لـ ${displayContractorName(activeContractorName)}:`}
                 </span>
                 {activeContractorTypeBreakdown.map((item) => (
                   <span
                     key={item.name}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-slate-700 dark:text-slate-200"
                   >
-                    <span>{item.name}</span>
+                    <span>{displayContractorName(item.name)}</span>
                     <strong className="font-mono-num text-[#1E3A5F] dark:text-sky-300">
                       {item.count}
                     </strong>
@@ -2357,7 +2368,7 @@ export const ComprehensiveAnalyticsView: React.FC<
             <div dir="ltr" className="h-[290px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
-                  data={contractorPerformance}
+                  data={contractorPerformanceForDisplay}
                   margin={{ top: 14, right: 16, left: 0, bottom: 20 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />

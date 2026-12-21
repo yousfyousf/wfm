@@ -19,6 +19,8 @@ import type { ExcelImportRowReview } from '../utils/excelImport';
 import type { TemplateKind } from '../utils/templateLabels';
 import { collectSuggestions } from '../utils/cellSuggestions';
 import { SuggestionInput } from './SuggestionInput';
+import { useLanguage } from '../utils/i18n';
+import { localizeExcelImportIssue, localizeExcelReviewValidationError } from '../utils/excelImportLocalization';
 
 type RowAction = 'import' | 'overwrite' | 'skip';
 
@@ -91,6 +93,8 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
   onConfirm,
   templateKind = 'reports',
 }) => {
+  const { language, dir } = useLanguage();
+  const tr = (ar: string, en: string) => language === 'ar' ? ar : en;
   const isFlowmeter = templateKind === 'flowmeter';
   const effectiveThreshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
   const [rowsState, setRowsState] = useState<EditableReviewRowState[]>(() =>
@@ -215,14 +219,18 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
 
     if (invalidActive.length > 0) {
       setSubmitError(
-        `الصفوف (${invalidActive.join('، ')}) ما زالت تحتوي على بيانات ناقصة أو غير صالحة. يمكنك الموافقة على التعديل المقترح أو تعديلها يدوياً أو اختيار "تجاهل الصف".`
+        language === 'ar'
+          ? `الصفوف (${invalidActive.join('، ')}) ما زالت تحتوي على بيانات ناقصة أو غير صالحة. يمكنك الموافقة على التعديل المقترح أو تعديلها يدويًا أو اختيار «تجاهل الصف».`
+          : `Rows (${invalidActive.join(', ')}) still contain missing or invalid data. Accept the suggested changes, edit them manually, or choose “Skip row”.`
       );
       return;
     }
 
     if (duplicateWorkOrdersInBatch.length > 0) {
       setSubmitError(
-        `الصفوف (${duplicateWorkOrdersInBatch.join('، ')}) تحتوي على رقم CCB / أمر عمل مكرر ولا يمكن إضافته أكثر من مرة. اختر "تحديث الموجود" أو "تجاهل الصف" أو غيّر الرقم.`
+        language === 'ar'
+          ? `الصفوف (${duplicateWorkOrdersInBatch.join('، ')}) تحتوي على رقم CCB أو أمر عمل مكرر، ولا يمكن إضافته أكثر من مرة. اختر «تحديث الموجود» أو «تجاهل الصف» أو غيّر الرقم.`
+          : `Rows (${duplicateWorkOrdersInBatch.join(', ')}) contain a duplicate CCB/work-order number and cannot be added twice. Choose “Update existing”, “Skip row”, or change the number.`
       );
       return;
     }
@@ -262,6 +270,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
   return (
     <div
       role="dialog"
+      dir={dir}
       aria-modal="true"
       aria-labelledby="import-review-title"
       data-testid="excel-import-review-modal"
@@ -275,24 +284,24 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
               id="import-review-title"
               className="text-base font-bold text-slate-900 dark:text-slate-100"
             >
-              مراجعة ملاحظات استيراد ملف الإكسيل ({fileName})
+              {tr('مراجعة استيراد ملف Excel', 'Review Excel import')} (<span dir="auto">{fileName}</span>)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              تم رصد{' '}
+              {tr('تم رصد', 'Found')}{' '}
               <strong className="font-mono-num text-amber-700 dark:text-amber-400">
                 {issueRows.length}
               </strong>{' '}
-              صف يحتاج قرارك · و{' '}
+              {tr('صف يحتاج قرارك · و', 'rows need your decision · and')}{' '}
               <strong className="font-mono-num text-emerald-700 dark:text-emerald-400">
                 {cleanRows.length}
               </strong>{' '}
-              صف سليم وجاهز للاستيراد. لن يتم تجاهل أو تعديل أي سجل إلا بموافقتك.
+              {tr('صف سليم وجاهز للاستيراد. لن يتم تجاهل أو تعديل أي سجل إلا بموافقتك.', 'rows are valid and ready to import. No record will be skipped or changed without your approval.')}
             </p>
           </div>
 
           <button
             type="button"
-            aria-label="إغلاق نافذة مراجعة الاستيراد"
+            aria-label={tr('إغلاق نافذة مراجعة الاستيراد', 'Close import review')}
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
@@ -303,7 +312,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
         {/* Bulk decision bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800">
           <div className="text-xs text-slate-600 dark:text-slate-300">
-            يمكنك الموافقة على الاقتراح لكل صف أو تعديل أي خانة يدوياً قبل الحفظ.
+            {tr('يمكنك الموافقة على الاقتراح لكل صف أو تعديل أي خانة يدوياً قبل الحفظ.', 'Accept suggestions row by row or edit any field before saving.')}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -313,7 +322,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162D4A]"
             >
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-              الموافقة على جميع المقترحات
+              {tr('الموافقة على جميع المقترحات', 'Accept all suggestions')}
             </button>
             <button
               type="button"
@@ -321,7 +330,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
             >
               <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
-              تجاهل الصفوف ذات المشاكل
+              {tr('تجاهل الصفوف ذات المشاكل', 'Skip rows with issues')}
             </button>
           </div>
         </div>
@@ -387,21 +396,21 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-slate-100 dark:border-slate-800">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <span className="font-mono-num text-xs font-bold text-[#1E3A5F] dark:text-sky-400">
-                      ورقة: {item.sheetName} · صف {item.rowNumber}
+                        {tr('ورقة:', 'Sheet:')} <span dir="auto">{item.sheetName}</span> · {tr('صف', 'Row')} {item.rowNumber}
                     </span>
                     {action === 'skip' ? (
                       <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        (سيتم تجاهل هذا الصف)
+                        {tr('(سيتم تجاهل هذا الصف)', '(This row will be skipped)')}
                       </span>
                     ) : isReady ? (
                       <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        جاهز للاعتماد
+                        {tr('جاهز للاعتماد', 'Ready to import')}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
                         <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
-                        يحتاج تصحيح أو موافقة
+                        {tr('يحتاج تصحيح أو موافقة', 'Needs correction or approval')}
                       </span>
                     )}
                     {(() => {
@@ -413,7 +422,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                         ).length;
                       return imgCount > 0 ? (
                         <span className="font-mono-num text-[11px] font-semibold text-sky-700 dark:text-sky-300">
-                          · {imgCount} صورة مدمجة
+                          · {imgCount} {tr('صورة مدمجة', 'embedded image(s)')}
                         </span>
                       ) : null;
                     })()}
@@ -427,7 +436,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                         className="inline-flex items-center gap-1 rounded-md bg-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#162D4A]"
                       >
                         <Check className="w-3 h-3" aria-hidden="true" />
-                        {hasExistingDuplicate ? 'تحديث الموجود بالمقترح' : 'موافقة على التعديل المقترح'}
+                        {hasExistingDuplicate ? tr('تحديث الموجود بالمقترح', 'Update existing with suggestion') : tr('موافقة على التعديل المقترح', 'Accept suggested changes')}
                       </button>
                     )}
 
@@ -441,7 +450,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                             : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
                         }`}
                       >
-                        تحديث الموجود
+                        {tr('تحديث الموجود', 'Update existing')}
                       </button>
                     ) : !isDuplicateUnchanged ? (
                       <button
@@ -453,7 +462,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                             : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
                         }`}
                       >
-                        اعتماد وإضافة
+                        {tr('اعتماد وإضافة', 'Import and add')}
                       </button>
                     ) : null}
 
@@ -466,7 +475,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                           : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
                       }`}
                     >
-                      تجاهل الصف
+                      {tr('تجاهل الصف', 'Skip row')}
                     </button>
                   </div>
                 </div>
@@ -479,17 +488,18 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                       className="flex flex-wrap items-center justify-between gap-2 text-amber-950 dark:text-amber-200"
                     >
                       <span>
-                        <strong>{issue.label}:</strong> {issue.reason}
+                        <strong>{localizeExcelImportIssue(issue, language).label}:</strong>{' '}
+                        {localizeExcelImportIssue(issue, language).reason}
                         {issue.rawValue ? (
                           <span className="font-mono-num opacity-80">
                             {' '}
-                            (في الملف: "{issue.rawValue}")
+                            ({tr('في الملف:', 'in file:')} <span dir="auto">{issue.rawValue}</span>)
                           </span>
                         ) : null}
                       </span>
                       {issue.suggestedValue && (
                         <span className="font-mono-num text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300">
-                          المقترح: {issue.suggestedValue}
+                          {tr('المقترح:', 'Suggested:')} {localizeExcelImportIssue(issue, language).suggestedValue}
                         </span>
                       )}
                     </div>
@@ -503,7 +513,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                       <>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        المقاول
+                        {tr('المقاول', 'Contractor')}
                       </label>
                       <SuggestionInput
                         suggestions={collectSuggestions(rowsState.map((r) => r.edited.contractor))}
@@ -514,7 +524,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        نوع البلاغ
+                        {tr('نوع البلاغ', 'Report type')}
                       </label>
                       <SuggestionInput
                         listboxTestId="import-review-report-types"
@@ -528,7 +538,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                     )}
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        {isFlowmeter ? 'المنطقة' : 'الموقع'}
+                        {isFlowmeter ? tr('المنطقة', 'Region') : tr('الموقع', 'Location')}
                       </label>
                       <SuggestionInput
                         suggestions={collectSuggestions(rowsState.map((r) => r.edited.location))}
@@ -539,7 +549,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        {isFlowmeter ? 'معرف القراءة' : 'أمر العمل (14 خانة)'}
+                        {isFlowmeter ? tr('معرف القراءة', 'Reading ID') : tr('أمر العمل (14 خانة)', 'Work order (14 digits)')}
                       </label>
                       <input
                         type="text"
@@ -556,7 +566,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        {isFlowmeter ? 'تاريخ القراءة' : 'تاريخ العملية'}
+                        {isFlowmeter ? tr('تاريخ القراءة', 'Reading date') : tr('تاريخ العملية', 'Operation date')}
                       </label>
                       <input
                         type="text"
@@ -574,7 +584,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        وقت البدء
+                        {tr('وقت البدء', 'Start time')}
                       </label>
                       <input
                         type="text"
@@ -594,7 +604,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                       <>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        تاريخ الإسناد
+                        {tr('تاريخ الإسناد', 'Assignment date')}
                       </label>
                       <input
                         type="text"
@@ -612,7 +622,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        وقت الإسناد
+                        {tr('وقت الإسناد', 'Assignment time')}
                       </label>
                       <input
                         type="text"
@@ -641,8 +651,11 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                         }`}
                       >
                         {edited.assignmentDelayMinutes > effectiveThreshold
-                          ? `لماذا تجاوز ${effectiveThreshold} دقيقة (${edited.assignmentDelayMinutes} د)؟ — سبب تأخر الإسناد *`
-                          : 'مشكلة الإسناد (سبب التأخير)'}
+                          ? tr(
+                              `لماذا تجاوز ${effectiveThreshold} دقيقة (${edited.assignmentDelayMinutes} د)؟ — سبب تأخر الإسناد *`,
+                              `Why did it exceed ${effectiveThreshold} minutes (${edited.assignmentDelayMinutes} min)? — Assignment delay reason *`
+                            )
+                          : tr('مشكلة الإسناد (سبب التأخير)', 'Assignment issue (delay reason)')}
                       </label>
                       {(() => {
                         const availableReasonSuggestions = Array.from(
@@ -663,8 +676,8 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                             }
                             placeholder={
                               edited.assignmentDelayMinutes > effectiveThreshold
-                                ? `مطلوب: اكتب سبب تأخير التسجيل&للاسناد...`
-                                : 'اكتب سبب التأخير'
+                                ? tr('مطلوب: اكتب سبب تأخير التسجيل والإسناد...', 'Required: enter the assignment delay reason...')
+                                : tr('اكتب سبب التأخير', 'Enter the delay reason')
                             }
                             className={`w-full rounded-md border px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 ${
                               edited.assignmentDelayMinutes > effectiveThreshold &&
@@ -682,7 +695,8 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
 
                 {action !== 'skip' && currentErrors.length > 0 && (
                   <div className="text-[11px] text-red-700 dark:text-red-400 font-medium">
-                    ملاحظة التحقق: {currentErrors.join(' · ')}
+                        {tr('ملاحظة التحقق:', 'Validation:')}{' '}
+                        {currentErrors.map((error) => localizeExcelReviewValidationError(error, language)).join(' · ')}
                   </div>
                 )}
               </div>
@@ -693,8 +707,8 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
         {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60">
           <div className="text-xs text-slate-600 dark:text-slate-300">
-            إضافة: <strong className="font-mono-num">{willAddCount}</strong> · تحديث:{' '}
-            <strong className="font-mono-num">{willUpdateCount}</strong> · تجاهل:{' '}
+            {tr('إضافة:', 'Add:')} <strong className="font-mono-num">{willAddCount}</strong> · {tr('تحديث:', 'Update:')}{' '}
+            <strong className="font-mono-num">{willUpdateCount}</strong> · {tr('تجاهل:', 'Skip:')}{' '}
             <strong className="font-mono-num">{willSkipCount}</strong>
           </div>
           <div className="flex items-center gap-2.5">
@@ -703,7 +717,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
               onClick={onClose}
               className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
             >
-              إلغاء الاستيراد
+              {tr('إلغاء الاستيراد', 'Cancel import')}
             </button>
             <button
               type="button"
@@ -711,7 +725,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
               onClick={handleConfirm}
               className="rounded-lg bg-emerald-700 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
             >
-              تنفيذ الاستيراد النهائي
+              {tr('تنفيذ الاستيراد النهائي', 'Complete import')}
             </button>
           </div>
         </div>

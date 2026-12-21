@@ -32,6 +32,10 @@ test(
   { timeout: 120_000 },
   async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wfm-operator-api-'));
+    fs.writeFileSync(
+      path.join(dataDir, 'registered-users.json'),
+      JSON.stringify([{ email: 'registered@example.com', name: 'Registered Test', status: 'active' }])
+    );
     // Seed a legacy approved user without a password.
     const seed = createUserApprovalStore({
       persistFilePath: path.join(dataDir, 'user-approvals.json'),
@@ -63,6 +67,10 @@ test(
           PORT: String(port),
           DATA_DIR: dataDir,
           DASHBOARD_SECRET_KEY: SIGNING_SECRET,
+          RESEND_API_KEY: '',
+          SMTP_HOST: '',
+          SMTP_USER: '',
+          SMTP_PASS: '',
           DATABASE_URL: '',
           SQL_HOST: '',
           SQL_USER: '',
@@ -112,42 +120,74 @@ test(
       }
       assert.ok(ready, `server did not start:\n${serverLog}`);
 
-      // Explicit password-based opt-in stays pending through status/session
-      // checks until an owner approves it; the password never leaves storage.
-      let ownerRequest = await call('POST', '/api/sync-requests', {
-        userKey: 'dev_owner_pending',
-        deviceId: 'dev_owner_pending',
-        operatorName: 'طلب موافقة',
+      const otpFirst = await call('POST', '/api/dashboard/request-otp', {
+        email: 'registered@example.com',
+      });
+      const otpRepeat = await call('POST', '/api/dashboard/request-otp', {
+        email: 'registered@example.com',
+      });
+      const otpUnknown = await call('POST', '/api/dashboard/request-otp', {
+        email: 'unknown@example.com',
+      });
+      assert.equal(otpFirst.status, 200);
+      assert.equal(otpRepeat.status, 200);
+      assert.equal(otpUnknown.status, 200);
+      assert.equal(otpFirst.json.ok, true);
+      assert.equal(otpFirst.json.sessionToken, undefined, 'an ordinary user cannot create a Dashboard session with email OTP');
+      assert.deepEqual(otpRepeat.json, otpUnknown.json, 'registered and unknown accounts receive the same generic owner-only response');
+
+      for (const badKey of ['short', 'k'.repeat(8193), 'valid-prefix\ninvalid']) {
+        const invalidAiKey = await call(
+          'PATCH',
+          '/api/dashboard/whatsapp-settings',
+          { geminiApiKey: badKey },
+          ownerHeaders
+        );
+        assert.equal(invalidAiKey.status, 400);
+        assert.equal(invalidAiKey.json.code, 'invalid_ai_api_key');
+      }
+
+      // Even a legacy manual-approval flag cannot delay ordinary sync.
+      // The first device is approved automatically, but a session still needs
+      // this device's secret rather than the phone/device id alone.
+      let autoSyncRequest = await call('POST', '/api/sync-requests', {
+        userKey: 'dev_auto_sync',
+        deviceId: 'dev_auto_sync',
+        operatorName: 'مزامنة تلقائية',
         operatorPhone: '0557777777',
         deviceSecretHash: hashDeviceSecret(SECRET_OWNER_APPROVAL),
         password: PASSWORD,
         requireOwnerApproval: true,
       });
-      assert.equal(ownerRequest.status, 200);
-      assert.equal(ownerRequest.json.status, 'pending');
-      assert.equal(ownerRequest.json.hasPassword, true);
-      assert.ok(!ownerRequest.text.includes(PASSWORD));
-      ownerRequest = await call('GET', '/api/user-approval/status?userKey=dev_owner_pending', undefined, {
+      assert.equal(autoSyncRequest.status, 200);
+      assert.equal(autoSyncRequest.json.status, 'approved');
+      assert.equal(autoSyncRequest.json.hasPassword, true);
+      assert.ok(!autoSyncRequest.text.includes(PASSWORD));
+      autoSyncRequest = await call('GET', '/api/user-approval/status?userKey=dev_auto_sync', undefined, {
         'x-device-secret': SECRET_OWNER_APPROVAL,
       });
-      assert.equal(ownerRequest.json.status, 'pending', 'auto-approval must respect explicit owner intent');
-      ownerRequest = await call('POST', '/api/operator/session', {
-        deviceId: 'dev_owner_pending',
+      assert.equal(autoSyncRequest.json.status, 'approved');
+      autoSyncRequest = await call('POST', '/api/operator/session', {
+        deviceId: 'dev_auto_sync',
+        operatorPhone: '0557777777',
+      });
+      assert.equal(autoSyncRequest.status, 401);
+      assert.equal(autoSyncRequest.json.code, 'device_secret_required');
+      autoSyncRequest = await call('POST', '/api/operator/session', {
+        deviceId: 'dev_auto_sync',
         operatorPhone: '0557777777',
       }, { 'x-device-secret': SECRET_OWNER_APPROVAL });
-      assert.equal(ownerRequest.status, 403);
-      assert.equal(ownerRequest.json.code, 'approval_required');
-      ownerRequest = await call('POST', '/api/dashboard/users/dev_owner_pending/approve', {}, ownerHeaders);
-      assert.equal(ownerRequest.status, 200);
-      assert.equal(ownerRequest.json.status, 'approved');
-      ownerRequest = await call('POST', '/api/operator/session', {
-        deviceId: 'dev_owner_pending',
-        operatorPhone: '0557777777',
-      }, { 'x-device-secret': SECRET_OWNER_APPROVAL });
-      assert.equal(ownerRequest.status, 200, 'session becomes available after explicit approval');
-      assert.ok(ownerRequest.json.operatorToken);
+      assert.equal(autoSyncRequest.status, 200);
+      assert.ok(autoSyncRequest.json.operatorToken);
 
-      // 1) Auto-sync: first registration needs name + phone only (password optional) and is approved automatically.
+      const sessionFromPhoneAndUnknownDevice = await call('POST', '/api/operator/session', {
+        deviceId: 'dev_unknown_session',
+        operatorPhone: '0557777777',
+      });
+      assert.equal(sessionFromPhoneAndUnknownDevice.status, 403);
+      assert.notEqual(sessionFromPhoneAndUnknownDevice.json.code, undefined);
+
+      // 1) Ordinary first registration requires a valid password and is approved automatically.
       let r = await call('POST', '/api/dashboard/user-requests', {
         userKey: 'dev_new',
         deviceId: 'dev_new',
@@ -156,6 +196,19 @@ test(
       });
       assert.equal(r.status, 400);
       assert.equal(r.json.code, 'registration_fields_required');
+
+      for (const invalidPassword of [undefined, '   ', '12345']) {
+        r = await call('POST', '/api/dashboard/user-requests', {
+          userKey: 'dev_new',
+          deviceId: 'dev_new',
+          operatorName: 'أحمد محمد',
+          operatorPhone: '0551111111',
+          deviceSecretHash: hashDeviceSecret(SECRET_A),
+          ...(invalidPassword === undefined ? {} : { password: invalidPassword }),
+        });
+        assert.equal(r.status, 400);
+        assert.match(r.json.code, /^registration_password_(required|invalid)$/);
+      }
 
       r = await call('POST', '/api/dashboard/user-requests', {
         userKey: 'dev_new',
@@ -245,7 +298,23 @@ test(
       assert.ok(r.json.operatorToken);
 
       // 6) New device: wrong data rejected generically, correct data binds
-      // and logs in without owner approval.
+      // and logs in with the account password.
+      const syncRequestFromUntrustedDevice = await call('POST', '/api/sync-requests', {
+        userKey: 'dev_untrusted',
+        deviceId: 'dev_untrusted',
+        operatorName: 'أحمد محمد',
+        operatorPhone: '0551111111',
+        password: PASSWORD,
+        deviceSecretHash: hashDeviceSecret(SECRET_B),
+      });
+      assert.equal(syncRequestFromUntrustedDevice.status, 409);
+      assert.equal(syncRequestFromUntrustedDevice.json.code, 'credential_login_required');
+      const untrustedSession = await call('POST', '/api/operator/session', {
+        deviceId: 'dev_untrusted',
+        operatorPhone: '0551111111',
+      });
+      assert.equal(untrustedSession.status, 403);
+
       const wrongPassword = await call(
         'POST',
         '/api/operator/login',
@@ -521,6 +590,61 @@ test(
       );
       assert.equal(r.status, 429);
       assert.equal(r.json.code, 'credential_locked');
+
+      // 11) Deletion bans every device bound to the identity. A fresh phone
+      // and user key cannot bypass the ban; after the owner unbans, valid
+      // password registration is approved automatically without dashboard review.
+      r = await call('DELETE', '/api/dashboard/users/dev_new', undefined, ownerHeaders);
+      assert.equal(r.status, 200);
+      assert.equal(r.json.banned, true);
+      assert.equal(r.json.deletedApproval, true);
+
+      r = await call('POST', '/api/dashboard/user-requests', {
+        userKey: 'dev_new_fresh_key',
+        deviceId: 'dev_b',
+        operatorName: 'أحمد محمد',
+        operatorPhone: '0559999999',
+        password: PASSWORD,
+        deviceSecretHash: hashDeviceSecret(SECRET_B),
+      });
+      assert.equal(r.status, 403);
+      assert.equal(r.json.code, 'user_banned');
+
+      r = await call('POST', '/api/dashboard/users/dev_new/unban', {}, ownerHeaders);
+      assert.equal(r.status, 200);
+      assert.equal(r.json.unbanned, true);
+
+      r = await call('POST', '/api/dashboard/user-requests', {
+        userKey: 'dev_new_returned',
+        deviceId: 'dev_b',
+        operatorName: 'أحمد محمد',
+        operatorPhone: '0551111111',
+        password: PASSWORD,
+        deviceSecretHash: hashDeviceSecret(SECRET_B),
+      });
+      assert.equal(r.status, 200);
+      assert.equal(r.json.status, 'approved');
+
+      r = await call('GET', '/api/dashboard/sync-requests', undefined, ownerHeaders);
+      assert.equal(r.status, 200);
+      assert.equal(r.json.requests.find((entry: any) => entry.userKey === 'dev_new_returned')?.status, 'approved');
+
+      r = await call('GET', '/api/sync-request/status?userKey=dev_b', undefined, {
+        'x-device-secret': SECRET_B,
+      });
+      assert.equal(r.status, 200);
+      assert.equal(r.json.status, 'approved');
+      assert.equal(r.json.approved, true);
+
+      r = await call('POST', '/api/operator/login', {
+        deviceId: 'dev_b',
+        operatorName: 'أحمد محمد',
+        operatorPhone: '0551111111',
+        password: PASSWORD,
+        deviceSecretHash: hashDeviceSecret(SECRET_B),
+      }, { 'x-device-secret': SECRET_B });
+      assert.equal(r.status, 200);
+      assert.ok(r.json.operatorToken);
     } finally {
       child.kill('SIGTERM');
       await Promise.race([
