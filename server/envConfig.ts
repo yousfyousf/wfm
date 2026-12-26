@@ -46,7 +46,7 @@ export interface IntegrationsReadinessStatus {
 }
 
 const DEFAULT_GITHUB_REPO = 'yousfyousf/wfm';
-const DEFAULT_SYNC_APP_NAME = 'نظام متابعة البلاغات';
+const DEFAULT_SYNC_APP_NAME = 'نظام المتابعة';
 const DEFAULT_COMPOSIO_USER_ID = 'balaghat_operator';
 const DEFAULT_SECRET_FILE_PATH = path.join(resolveServerDataDir(), '.dashboard-signing-secret');
 const DEFAULT_ALLOWED_ORIGINS = [

@@ -102,7 +102,7 @@ export const DOMAIN_PRESETS: DomainPreset[] = [
 // The program was renamed to «نظام المتابعة» in v2.0.34; a stored copy of the
 // old default name is migrated, while a genuinely custom name is kept.
 const LEGACY_DEFAULT_PROGRAM_NAMES = new Set([
-  'نظام متابعة البلاغات',
+  'نظام المتابعة',
   'Work Order Reports System',
   'Reports System',
 ]);

@@ -158,7 +158,7 @@ function main() {
     if (typeof pv.releaseTitle === 'string' && /\d+\.\d+\.\d+/.test(pv.releaseTitle)) {
       pv.releaseTitle = pv.releaseTitle.replace(/\d+\.\d+\.\d+/, nextVersion);
     } else {
-      pv.releaseTitle = `الإصدار ${nextVersion} — نظام متابعة البلاغات الميدانية`;
+      pv.releaseTitle = `الإصدار ${nextVersion} — نظام المتابعة الميدانية`;
     }
     if (releaseNotesArg) {
       pv.releaseNotes = releaseNotesArg;

@@ -1890,7 +1890,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       try {
         const outcome = await emailSummarySender.sendSummaryEmail({
           recipient: OWNER_EMAIL,
-          subject: 'كود التحقق الآمن — لوحة تحكم مالك نظام البلاغات',
+          subject: 'كود التحقق الآمن — لوحة تحكم مالك نظام المتابعة',
           body: `أهلاً بك يا مالك النظام.\n\nكود التحقق الخاص بك للوصول إلى لوحة التحكم المركزية هو:\n${code}\n\nصالح لمدة 15 دقيقة.`,
         });
         if (!outcome.ok) {

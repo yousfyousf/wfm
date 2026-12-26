@@ -27,7 +27,7 @@ test('staff password challenge stores only scrypt hashes and consumes the challe
     const disk = fs.readFileSync(filePath, 'utf8');
     assert.equal(disk.includes(PASSWORD), false);
     assert.equal(disk.includes(issued.token!), false);
-    assert.equal((fs.statSync(filePath).mode & 0o077), 0);
+    if (process.platform !== 'win32') assert.equal((fs.statSync(filePath).mode & 0o077), 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

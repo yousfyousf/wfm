@@ -1,6 +1,6 @@
 {
-  "name": "نظام متابعة البلاغات",
-  "description": "نظام متابعة وإدارة البلاغات الميدانية وحساب تأخير الإسناد وإصدار تقارير Excel وPDF.",
+  "name": "نظام المتابعة",
+  "description": "نظام المتابعة وحساب تأخير الإسناد وإصدار تقارير Excel وPDF.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

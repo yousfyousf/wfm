@@ -54,7 +54,7 @@ from ui_settings import SettingsDialog
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle(f"نظام إدارة ومتابعة البلاغات v{APP_VERSION} — المزامنة التلقائية مع OneDrive")
+        self.setWindowTitle(f"نظام المتابعة v{APP_VERSION} — المزامنة التلقائية مع OneDrive")
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.resize(1380, 880)
 
@@ -93,7 +93,7 @@ class MainWindow(QMainWindow):
         header_layout.setContentsMargins(16, 10, 16, 10)
 
         title_col = QVBoxLayout()
-        title_lbl = QLabel(f"نظام إدارة ومتابعة البلاغات — v{APP_VERSION}")
+        title_lbl = QLabel(f"نظام المتابعة — v{APP_VERSION}")
         title_lbl.setObjectName("AppTitle")
         sub_lbl = QLabel("تسجيل البلاغات الميدانية • حساب مدة الإسناد • التصدير والمزامنة الفورية مع OneDrive")
         sub_lbl.setObjectName("AppSubtitle")

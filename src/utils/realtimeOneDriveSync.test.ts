@@ -97,7 +97,7 @@ test('dispatches silent background POST to /api/sync-webhook with { appName, use
     assert.equal(res.ok, true);
     assert.equal(capturedUrl, '/api/sync-webhook');
     const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
-    assert.equal(parsed.appName, 'نظام متابعة البلاغات');
+    assert.equal(parsed.appName, 'نظام المتابعة');
     assert.equal(parsed.username, 'سارة');
 
     assert.equal(parsed.phone, '0501234567');
@@ -231,7 +231,7 @@ test('testDriveSyncConnection dispatches exact TEST_SYNC payload when user suppl
     assert.ok(res.filename.startsWith('TEST_SYNC_'));
 
     const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
-    assert.equal(parsed.appName, 'نظام متابعة البلاغات');
+    assert.equal(parsed.appName, 'نظام المتابعة');
     assert.equal(parsed.username, 'يوسف_أحمد');
     assert.equal(parsed.action, 'TEST_SYNC');
     assert.ok(typeof parsed.timestamp === 'string');
@@ -268,7 +268,7 @@ test('includes Arabic description and details in webhook sync payload for LOGIN,
       description: item.desc,
     });
     const body = buildWebhookSyncBody(ev);
-    assert.equal(body.appName, 'نظام متابعة البلاغات');
+    assert.equal(body.appName, 'نظام المتابعة');
     assert.equal(body.action, item.actionType);
     assert.equal(body.payload.description, item.desc);
     assert.equal(body.payload.details, item.desc);
@@ -330,7 +330,7 @@ test('performLoginBackupToDrive sends LOGIN_BACKUP with Backups folder, reports 
     assert.ok(res.message.includes('تم حفظ النسخة الاحتياطية بنجاح'));
 
     const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
-    assert.equal(parsed.appName, 'نظام متابعة البلاغات');
+    assert.equal(parsed.appName, 'نظام المتابعة');
     assert.equal(parsed.username, 'م. سالم');
     assert.equal(parsed.action, 'LOGIN_BACKUP');
     assert.equal(parsed.webhookUrl, 'https://hooks.example.org/drive');
@@ -400,7 +400,7 @@ test('dispatchRealtimeSyncEvent posts directly to user-supplied webhook URL on p
     assert.ok(capturedContentType.includes('text/plain'));
     const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
     assert.equal(parsed.action, 'CREATE_REPORT');
-    assert.equal(parsed.appName, 'نظام متابعة البلاغات');
+    assert.equal(parsed.appName, 'نظام المتابعة');
   } finally {
     globalThis.fetch = originalFetch;
     if (originalWindow === undefined) {

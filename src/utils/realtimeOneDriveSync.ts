@@ -316,7 +316,7 @@ async function readSyncQueueWithStatus(): Promise<{
   return { ok: result.ok, queue: result.ok ? result.value : memorySyncQueue };
 }
 
-export const SYNC_APP_NAME = 'نظام متابعة البلاغات';
+export const SYNC_APP_NAME = 'نظام المتابعة';
 
 export interface WebhookSyncBody {
   appName: string;
@@ -533,7 +533,7 @@ export async function testDriveSyncConnection(params?: {
   const displayDate = `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()}`;
   const displayTime = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   const filename = `TEST_SYNC_${now.getTime()}.json`;
-  const targetPath = `نظام متابعة البلاغات / ${username} / ${filename}`;
+  const targetPath = `نظام المتابعة / ${username} / ${filename}`;
 
   const event = createRealtimeSyncEvent({
     actionType: 'TEST_SYNC',
@@ -604,7 +604,7 @@ export async function performLoginBackupToDrive(params: {
   }
 
   const description = `نسخة احتياطية شاملة لملف الإكسيل وسجل الدخول وآخر التعديلات عند تسجيل الدخول (عدد البلاغات: ${recordsCount}) - ${username}`;
-  const expectedPath = `نظام متابعة البلاغات / ${username} / Backups / ${filename}`;
+  const expectedPath = `نظام المتابعة / ${username} / Backups / ${filename}`;
 
   let omittedDriveImages = 0;
   const safeReports = params.reports

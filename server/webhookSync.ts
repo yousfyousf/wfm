@@ -36,7 +36,7 @@ export interface WebhookForwardOutcome {
 }
 
 
-const DEFAULT_APP_NAME = 'نظام متابعة البلاغات';
+const DEFAULT_APP_NAME = 'نظام المتابعة';
 const DEFAULT_USERNAME = 'مستخدم_عام';
 const DEFAULT_ACTION = 'activity_log';
 const REQUEST_TIMEOUT_MS = 10_000;
