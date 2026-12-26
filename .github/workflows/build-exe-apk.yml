@@ -41,7 +41,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -109,7 +109,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Create or refresh the release
         id: meta
@@ -185,7 +185,7 @@ jobs:
       TAG: ${{ needs.prepare-release.outputs.tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -273,7 +273,7 @@ jobs:
       TAG: ${{ needs.prepare-release.outputs.tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v6
@@ -320,7 +320,7 @@ jobs:
       TAG: ${{ needs.prepare-release.outputs.tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -451,7 +451,7 @@ jobs:
     needs: [test-web, windows-electron, windows-pyqt6, android-apk]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push' && secrets.GCP_SA_KEY != '' && secrets.GCP_PROJECT_ID != ''
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify GCP secrets
         run: |
           if [ -z "${{ secrets.GCP_SA_KEY }}" ]; then
