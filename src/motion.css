@@ -111,8 +111,31 @@
   to { opacity: 1; }
 }
 
-/* AI HQ Panel styles */
-.ai-hq-panel {
+/* Modal positioning fix — viewport fixed */
+.modal-overlay {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9999 !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+
+.modal-content {
+  position: relative;
+  z-index: 10000;
+  max-width: 90vw;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-overlay, .modal-content {
+    animation: none !important;
+    transition: none !important;
+  }
+}
   direction: rtl;
   padding: 1rem;
 }

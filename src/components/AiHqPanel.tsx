@@ -40,6 +40,7 @@ export default function AiHqPanel() {
       const res = await fetch('/api/ai/agent-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ agentId: activeAgent, message: input }),
       });
       const data = await res.json();
@@ -59,6 +60,7 @@ export default function AiHqPanel() {
     const res = await fetch('/api/ai/knowledge/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ fileName: file.name, agentId: activeAgent }),
     });
     const data = await res.json();
@@ -66,7 +68,7 @@ export default function AiHqPanel() {
   };
 
   const deleteKnowledge = async (fileName: string) => {
-    const res = await fetch(`/api/ai/knowledge/${encodeURIComponent(fileName)}`, { method: 'DELETE' });
+    const res = await fetch(`/api/ai/knowledge/${encodeURIComponent(fileName)}`, { method: 'DELETE', credentials: 'include' });
     const data = await res.json();
     if (data.ok) setKnowledgeFiles(prev => prev.filter(f => f !== fileName));
   };
