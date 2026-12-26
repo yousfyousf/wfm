@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from typing import Optional
 
-APP_VERSION = "2.0.98"
+APP_VERSION = "2.0.99"
 
 def get_app_data_dir() -> Path:
     """Return persistent directory for SQLite DB, settings, attachments, and MSAL cache."""

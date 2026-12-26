@@ -183,7 +183,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.98';
+const APP_VERSION = '2.0.99';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -1183,11 +1183,11 @@ async function startServer() {
       .catch(() => undefined);
   };
 
-  const requireOperatorOrOwnerSession = (
+  const requireOperatorOrOwnerSession = async (
     req: express.Request,
     res: express.Response,
     opts?: { nestedBody?: Record<string, unknown> }
-  ): VerifiedOperatorActor | null => {
+  ): Promise<VerifiedOperatorActor | null> => {
     const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
       ? req.body
       : {}) as Record<string, unknown>;
@@ -1255,6 +1255,10 @@ async function startServer() {
 
     // Approval is enforced server-side on every operator route: the token
     // must still match an approved record, its public identity and epoch.
+    // Refresh durable state before checking approval (multi-instance Cloud Run)
+    await userApprovalStore.refreshFromDurable().catch(() => undefined);
+    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
+
     const approval = userApprovalStore.getByDeviceId(claims.dev);
     if (
       !approval ||
@@ -1349,15 +1353,15 @@ async function startServer() {
     });
   });
 
-  app.get('/api/python-files', (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+  app.get('/api/python-files', async (req, res) => {
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const files = collectPythonFiles(PYTHON_APP_DIR);
     res.json({ files });
   });
 
   app.get('/api/python-zip', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     if (!takeRateLimitSlot(`python-zip:${actor.callerKey}`, 10, 15 * 60 * 1000)) {
       res.status(429).json({ error: 'تم تجاوز حد تنزيل الحزمة مؤقتاً.' });
@@ -1479,7 +1483,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auto-backup', (req, res) => {
+  app.post('/api/auto-backup', async (req, res) => {
     try {
       if (!isLoopbackRequest(req)) {
         res.status(403).json({ error: 'نقطة حفظ النسخ الاحتياطية مسموحة فقط من الجهاز المحلي.' });
@@ -1585,7 +1589,7 @@ async function startServer() {
     res: express.Response
   ) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (
         !takeRateLimitSlot(`sync-webhook:${actor.callerKey}`, 60, 5 * 60 * 1000) ||
@@ -1732,7 +1736,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/send-email-summary', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       const body = req.body as { recipient?: unknown; subject?: unknown; body?: unknown } | undefined;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -3053,7 +3057,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
           ? (body.payload as Record<string, unknown>)
           : undefined;
 
-      const verifiedActor = requireOperatorOrOwnerSession(req, res, { nestedBody: nested });
+      const verifiedActor = await requireOperatorOrOwnerSession(req, res, { nestedBody: nested });
       if (!verifiedActor) return;
 
       const deviceId = verifiedActor.deviceId;
@@ -3143,7 +3147,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
 
-      const verifiedActor = requireOperatorOrOwnerSession(req, res);
+      const verifiedActor = await requireOperatorOrOwnerSession(req, res);
       if (!verifiedActor) return;
 
       const deviceId = verifiedActor.deviceId;
@@ -4420,7 +4424,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/workspace/restore', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       // Multi-instance Cloud Run: the workspace may have been saved on
       // another replica; re-hydrate durable state before matching.
@@ -4492,7 +4496,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   const importCustomerSyncBackup = customerSyncRepository.restoreBackup;
   app.post('/api/customer-sync/diff', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (
         !takeRateLimitSlot(`customer-sync:${actor.callerKey}`, 120, 10 * 60 * 1000) ||
@@ -4530,9 +4534,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
-  app.post('/api/workspace/ack-dual-deletes', (req, res) => {
+  app.post('/api/workspace/ack-dual-deletes', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (
         !takeRateLimitSlot(`ack-dual-deletes:${actor.callerKey}`, 120, 10 * 60 * 1000) ||
@@ -4581,9 +4585,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.post('/api/templates', (req, res) => {
+  app.post('/api/templates', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       const body = actor.body;
       if (
@@ -4625,8 +4629,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
-  app.post('/api/templates/:id/try', (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+  app.post('/api/templates/:id/try', async (req, res) => {
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
 
     const updated = templatesStore.recordTrial(req.params.id, {
@@ -4725,7 +4729,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   // ---------------- User Profiles, Posts Feed, & Participant-Isolated Chat ----------------
   app.get('/api/profile', async (req, res) => {
     await socialStore.refreshFromDurable();
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const profile = socialStore.getProfile({
       callerKey: actor.callerKey,
@@ -4752,7 +4756,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.put('/api/profile', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (
         !takeRateLimitSlot(
@@ -4790,14 +4794,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.get('/api/directory/profiles', async (req, res) => {
     await socialStore.refreshFromDurable();
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     res.json({ ok: true, profiles: socialStore.listDirectoryProfiles() });
   });
 
   app.get('/api/community/posts/notification-feed', async (req, res) => {
     await socialStore.refreshFromDurable();
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const since = typeof req.query.since === 'string' ? req.query.since : undefined;
     if (since !== undefined && !Number.isFinite(Date.parse(since))) {
@@ -4815,7 +4819,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.get('/api/posts', async (req, res) => {
     await socialStore.refreshFromDurable();
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     // Paginated feed when limit/cursor are present (infinite scroll);
     // legacy full list otherwise for older clients.
@@ -4828,7 +4832,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.get('/api/community/posts/read-state', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     res.setHeader('Cache-Control', 'no-store');
     try {
@@ -4841,7 +4845,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.post('/api/community/posts/read-state', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const body = actor.body;
     if (
@@ -4868,14 +4872,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.get('/api/posts/shorts', async (req, res) => {
     await socialStore.refreshFromDurable();
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const page = socialStore.listShortsPage({ limit: req.query.limit, cursor: req.query.cursor });
     res.json({ ok: true, ...page, posts: page.posts.map(withSignedVideoUrls) });
   });
 
   app.post('/api/community/posts/:id/translate', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     res.setHeader('Cache-Control', 'no-store');
     if (!takeRateLimitSlot(`community-post-translate:${getRequestIp(req)}:${actor.callerKey}`, 12, 10 * 60 * 1000)) {
@@ -4912,7 +4916,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     '/api/posts/media',
     express.raw({ type: () => true, limit: `${Math.ceil(MAX_MEDIA_RENDITION_BYTES / 1024 / 1024) + 1}mb` }),
     async (req, res) => {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (
         !takeRateLimitSlot(`posts-media:${getRequestIp(req)}:${actor.callerKey}`, 40, 10 * 60 * 1000)
@@ -5058,7 +5062,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   );
 
   app.get('/api/whatsapp/imports', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     await whatsAppImportStore.refreshFromDurable();
     res.json({
@@ -5069,7 +5073,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.patch('/api/whatsapp/imports/:id', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const status = actor.body.status;
     if (status !== 'imported' && status !== 'rejected' && status !== 'pending') {
@@ -5208,7 +5212,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/posts', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (
         !takeRateLimitSlot(
@@ -5275,7 +5279,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.patch('/api/posts/:id', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const outcome = socialStore.updatePost({
       postId: req.params.id,
@@ -5307,7 +5311,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.post('/api/posts/:id/like', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     if (!takeRateLimitSlot(`post-like:${getRequestIp(req)}:${actor.callerKey}`, 120, 5 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'تم تجاوز عدد الإعجابات المؤقت.' });
@@ -5332,7 +5336,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.delete('/api/posts/:id', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const outcome = socialStore.deletePost({
       postId: req.params.id,
@@ -5360,7 +5364,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   // ---------------- Post Comments (تعليقات البوستات) ----------------
   app.get('/api/posts/:id/comments', async (req, res) => {
     await socialStore.refreshFromDurable();
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const cleanId = sanitizeTextField(req.params.id, 64);
     if (!cleanId) {
@@ -5372,7 +5376,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/posts/:id/comments', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (
         !takeRateLimitSlot(
@@ -5409,7 +5413,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.delete('/api/posts/:id/comments/:commentId', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const outcome = socialStore.deleteComment({
       commentId: req.params.commentId,
@@ -5430,7 +5434,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   app.get('/api/chat/threads', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     await socialStore.refreshFromDurable();
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     if (actor.callerKey === 'unknown_user') {
       res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لعرض المحادثات.' });
@@ -5445,7 +5449,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.get('/api/groups', async (req, res) => {
     await socialStore.refreshFromDurable();
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     if (actor.callerKey === 'unknown_user') {
       res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لعرض المجموعات.' });
@@ -5456,7 +5460,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.post('/api/groups', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     if (actor.callerKey === 'unknown_user') {
       res.status(400).json({ ok: false, error: 'أكمل تسجيل بياناتك قبل إنشاء مجموعة.' });
@@ -5495,7 +5499,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.get('/api/groups/:id/messages', async (req, res) => {
     await socialStore.refreshFromDurable();
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const groupId = sanitizeTextField(req.params.id, 80);
     if (!socialStore.isGroupMember(groupId, actor.callerKey)) {
@@ -5509,7 +5513,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/groups/:id/messages', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       const groupId = sanitizeTextField(req.params.id, 80);
       if (!socialStore.isGroupMember(groupId, actor.callerKey)) {
@@ -5547,7 +5551,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.post('/api/groups/:id/read', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const groupId = sanitizeTextField(req.params.id, 80);
     if (!socialStore.isGroupMember(groupId, actor.callerKey)) {
@@ -5560,7 +5564,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.post('/api/chat/messages/:id/hide', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const scope = actor.body.scope === 'everyone' ? 'everyone' : actor.body.scope === 'me' ? 'me' : null;
     if (!scope) {
@@ -5587,7 +5591,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   app.get('/api/chat/messages', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     await socialStore.refreshFromDurable();
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const peerKey = typeof req.query.peerKey === 'string' ? req.query.peerKey : '';
     if (actor.callerKey === 'unknown_user' || !peerKey.trim()) {
@@ -5624,7 +5628,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/chat/messages', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (actor.callerKey === 'unknown_user') {
         res.status(400).json({ ok: false, error: 'أكمل تسجيل بياناتك قبل إرسال الرسائل.' });
@@ -5676,7 +5680,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.post('/api/chat/read', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const peerKey = sanitizeTextField(actor.body.peerKey, 80);
     if (actor.callerKey === 'unknown_user' || !peerKey) {
@@ -5729,7 +5733,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   };
   app.get('/api/voice-search-history', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     if (actor.callerKey === 'unknown_user') {
       res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لمزامنة سجل البحث الصوتي.' });
@@ -5741,7 +5745,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   app.put('/api/voice-search-history', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (actor.callerKey === 'unknown_user') {
         res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لمزامنة سجل البحث الصوتي.' });
@@ -5945,7 +5949,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.get('/api/notes', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const actor = requireOperatorOrOwnerSession(req, res);
+    const actor = await requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     if (actor.callerKey === 'unknown_user') {
       res.json({ ok: true, notes: [] });
@@ -5967,7 +5971,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   app.put('/api/notes', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (actor.callerKey === 'unknown_user') {
         res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لمزامنة الملاحظات.' });
@@ -7202,7 +7206,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/flowmeter/extract-reading', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       const body = req.body as {
         imageDataUrl?: unknown;
@@ -7261,7 +7265,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.get('/api/user/ai-keys', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       const keys = await userAiKeyStore.list(actor.callerKey);
       res.json({ ok: true, keys: keys.map(toPublicUserAiKey), durable: userAiKeyStore.durable });
@@ -7273,7 +7277,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.patch('/api/user/ai-keys', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       if (!takeRateLimitSlot(`user-ai-keys:${actor.callerKey}`, 40, 5 * 60 * 1000)) {
         res.status(429).json({ ok: false, error: 'تجاوزت حد تعديل المفاتيح مؤقتًا.' });
@@ -7377,7 +7381,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/meter/extract-number', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       const body = req.body as { imageDataUrl?: unknown; cloudConsent?: unknown } | undefined;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -7419,7 +7423,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/ai/create-template', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       const body = req.body as { description?: unknown; headers?: unknown; fileName?: unknown } | undefined;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -7448,7 +7452,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/ai/map-columns', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       const body = req.body as { headers?: unknown; samples?: unknown } | undefined;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -7469,7 +7473,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/ai/summarize', async (req, res) => {
     try {
-      const actor = requireOperatorOrOwnerSession(req, res);
+      const actor = await requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
       const body = req.body as { title?: unknown; stats?: unknown } | undefined;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
