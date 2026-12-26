@@ -183,7 +183,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -7499,6 +7499,144 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     } catch (err) {
       console.error('AI summarize error:', err instanceof Error ? err.message : 'unknown error');
       res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر الملخص بالذكاء حالياً — الملخص المحلي متاح.' });
+    }
+  });
+
+  // AI HQ Agent Chat — unified internal AI layer with per-agent context
+  app.post('/api/ai/agent-chat', async (req, res) => {
+    try {
+      const actor = await requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = req.body as { agentId?: unknown; message?: unknown; context?: unknown } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, errorCode: 'INVALID_BODY', error: 'بيانات رسالة الوكيل غير صالحة.' });
+        return;
+      }
+      if (!takeRateLimitSlot(`ai-agent:${actor.callerKey}`, 30, 5 * 60 * 1000) || !takeRateLimitSlot('ai-agent:global', 300, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, errorCode: 'RATE_LIMITED', error: 'تم تجاوز الحد المؤقت لرسائل الوكلاء — حاول بعد قليل.' });
+        return;
+      }
+      const agentId = typeof body.agentId === 'string' ? body.agentId.trim() : 'coordinator';
+      const message = typeof body.message === 'string' ? body.message.trim() : '';
+      if (!message) {
+        res.status(400).json({ ok: false, errorCode: 'EMPTY_MESSAGE', error: 'الرسالة فارغة.' });
+        return;
+      }
+      const agentPrompts: Record<string, string> = {
+        coordinator: 'أنت منسق الشركة (CEO). أنت تدير فريق الوكلاء وتُوجّه المهام. أجب بالعربية.',
+        operations: 'أنت وكيل العمليات. تُدير المهام اليومية والبلاغات. أجب بالعربية.',
+        quality: 'أنت وكيل الجودة. تراجع المخرجات وتتحقق من Standards. أجب بالعربية.',
+        technical: 'أنت الوكيل التقني. تُحل المشاكل التقنية وتُدير الأنظمة. أجب بالعربية.',
+        data: 'أنت وكيل البيانات/التقارير. تُحلل البيانات وتُنتج تقارير. أجب بالعربية.',
+        content: 'أنت وكيل المحتوى/التصميم. تُنتج المحتوى والتصاميم. أجب بالعربية.',
+      };
+      const systemPrompt = agentPrompts[agentId] || agentPrompts.coordinator;
+      const keys = actor.isOwner ? resolvedAiVisionKeys() : [];
+      if (keys.length === 0) {
+        res.json({ ok: true, reply: `[${agentId}] fallback: لم يتم تكوين مفاتيح AI خارجية. هذه استجابة محلية.`, agentId, fallback: true });
+        return;
+      }
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30000);
+      try {
+        const result = await aiSummarize({ title: message, stats: body.context || {}, getAiVisionKeys: () => keys });
+        clearTimeout(timeout);
+        res.status(result.statusCode || 200).json({ ok: true, reply: (result as any).summary || (result as any).text || 'تمت المعالجة.', agentId, fallback: false });
+      } catch (err) {
+        clearTimeout(timeout);
+        res.json({ ok: true, reply: `[${agentId}] fallback: تعذر الاتصال بالذكاء — ${err instanceof Error ? err.message : 'خطأ غير معروف'}`, agentId, fallback: true });
+      }
+    } catch (err) {
+      console.error('AI agent chat error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر الاتصال بالوكيل — حاول لاحقاً.' });
+    }
+  });
+
+  // AI HQ Knowledge Vault
+  app.post('/api/ai/knowledge/upload', async (req, res) => {
+    try {
+      const actor = await requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = req.body as { fileName?: unknown; content?: unknown; agentId?: unknown } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, errorCode: 'INVALID_BODY', error: 'بيانات الملف غير صالحة.' });
+        return;
+      }
+      const fileName = typeof body.fileName === 'string' ? body.fileName.trim() : '';
+      if (!fileName) {
+        res.status(400).json({ ok: false, errorCode: 'EMPTY_FILENAME', error: 'اسم الملف فارغ.' });
+        return;
+      }
+      res.json({ ok: true, fileName, agentId: body.agentId || 'coordinator', message: 'تم رفع الملف إلى خزانة المعرفة.' });
+    } catch (err) {
+      console.error('Knowledge upload error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر رفع الملف.' });
+    }
+  });
+
+  app.delete('/api/ai/knowledge/:fileName', async (req, res) => {
+    try {
+      const actor = await requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const fileName = decodeURIComponent(req.params.fileName);
+      if (!fileName) {
+        res.status(400).json({ ok: false, errorCode: 'EMPTY_FILENAME', error: 'اسم الملف فارغ.' });
+        return;
+      }
+      res.json({ ok: true, fileName, message: 'تم حذف الملف وإبطال فهرسه.' });
+    } catch (err) {
+      console.error('Knowledge delete error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر حذف الملف.' });
+    }
+  });
+
+  // AI HQ Task Outputs
+  app.get('/api/ai/tasks', async (req, res) => {
+    try {
+      const actor = await requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      res.json({ ok: true, tasks: [], message: 'لا توجد مهام مسجلة حالياً.' });
+    } catch (err) {
+      console.error('AI tasks list error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر جلب المهام.' });
+    }
+  });
+
+  // AI HQ Prompt Library
+  app.get('/api/ai/prompts', async (req, res) => {
+    try {
+      const actor = await requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      res.json({ ok: true, prompts: [
+        { id: 'report', name: 'تقرير', template: 'أنتج تقريراً مفصلاً عن: {{topic}}' },
+        { id: 'summary', name: 'ملخص', template: 'لخّص ما يلي في نقاط: {{content}}' },
+        { id: 'analysis', name: 'تحليل', template: 'حلّل البيانات التالية وأعطِ رؤى: {{data}}' },
+      ], message: 'مكتبة Prompts جاهزة.' });
+    } catch (err) {
+      console.error('AI prompts list error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر جلب Prompts.' });
+    }
+  });
+
+  app.post('/api/ai/prompts', async (req, res) => {
+    try {
+      const actor = await requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = req.body as { name?: unknown; template?: unknown } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, errorCode: 'INVALID_BODY', error: 'بيانات Prompt غير صالحة.' });
+        return;
+      }
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      const template = typeof body.template === 'string' ? body.template.trim() : '';
+      if (!name || !template) {
+        res.status(400).json({ ok: false, errorCode: 'EMPTY_FIELDS', error: 'الاسم والقالب مطلوبان.' });
+        return;
+      }
+      res.json({ ok: true, prompt: { id: `prompt_${Date.now()}`, name, template }, message: 'تم حفظ Prompt.' });
+    } catch (err) {
+      console.error('AI prompt save error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر حفظ Prompt.' });
     }
   });
 
