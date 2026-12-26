@@ -164,6 +164,12 @@ const DashboardStaffView = lazy(() =>
 );
 import { useLanguage } from './utils/i18n';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
+const AiHqPanel = lazy(() =>
+  import('./components/AiHqPanel').then((m) => ({
+    default: m.default,
+  }))
+);
+
 const ComprehensiveAnalyticsView = lazy(() =>
   import('./components/ComprehensiveAnalyticsView').then((m) => ({
     default: m.ComprehensiveAnalyticsView,
@@ -5884,6 +5890,27 @@ export default function App() {
               </button>
             )}
 
+            {/* AI HQ Office Tab */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('ai-hq')}
+              className={`relative whitespace-nowrap shrink-0 py-2 min-h-[40px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeTab === 'ai-hq'
+                  ? 'text-slate-900 dark:text-white font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <span>🏢 {language === 'en' ? 'AI HQ' : 'مكتب الشركة'}</span>
+              {activeTab === 'ai-hq' && (
+                <motion.span
+                  layoutId="active-nav-tab-indicator"
+                  transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                  className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
+                  style={{ backgroundColor: appearance.accentColor }}
+                />
+              )}
+            </button>
+
             {/* Added Templates Side Tabs right next to لوحة البلاغات */}
             {appliedTemplateTabs.map((tplTab) => {
               const isTplActive = activeTab === tplTab.id;
@@ -6668,6 +6695,20 @@ export default function App() {
                 />
               </Suspense>
             </div>
+            </motion.div>
+          )}
+
+          {activeTab === 'ai-hq' && (
+            <motion.div
+              key="tab-ai-hq"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <Suspense fallback={<LazyViewFallback label="ai-hq" />}>
+                <AiHqPanel />
+              </Suspense>
             </motion.div>
           )}
 

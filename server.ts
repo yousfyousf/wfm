@@ -1256,18 +1256,9 @@ async function startServer() {
     // Approval is enforced server-side on every operator route: the token
     // must still match an approved record, its public identity and epoch.
     // Refresh durable state before checking approval (multi-instance Cloud Run)
-    try {
-      await userApprovalStore.refreshFromDurable();
-      await bannedUsersStore.refreshFromDurable();
-    } catch (err) {
-      console.error('Durable refresh failed in requireOperatorOrOwnerSession:', err);
-      res.status(503).json({
-        ok: false,
-        code: 'durable_unavailable',
-        error: 'تعذر الوصول إلى قاعدة البيانات الدائمة. حاول لاحقاً.',
-      });
-      return null;
-    }
+    // In-flight request deduplication is handled by store implementations.
+    await userApprovalStore.refreshFromDurable();
+    await bannedUsersStore.refreshFromDurable();
 
     const approval = userApprovalStore.getByDeviceId(claims.dev);
     if (

@@ -52,7 +52,7 @@ export function recordLocalDeletedReportIds(ids: string[]): void {
   }
 }
 
-export type ActiveTab = 'workspace' | 'analytics' | 'excel' | 'profile' | 'posts' | 'chat' | 'notes' | string;
+export type ActiveTab = 'workspace' | 'analytics' | 'excel' | 'profile' | 'posts' | 'chat' | 'notes' | 'ai-hq' | string;
 
 export const LazyViewFallback: React.FC<{ label: string }> = ({ label }) => (
   <div

@@ -3410,14 +3410,22 @@ export function createUserApprovalStore(options?: {
    * store only loaded durable state at boot. Version-checked load, so
    * polling transfers nothing when unchanged.
    */
+  let durableLoadInFlight: Promise<void> | null = null;
   const refreshFromDurable = async (): Promise<void> => {
     if (!options?.durableAdapter) return;
-    try {
-      const loaded = await approvalsVersion.load(options.durableAdapter);
-      if (loaded.changed) mergeApprovalEntries(parseApprovals(loaded.payload));
-    } catch {
-      // local cache remains
-    }
+    if (durableLoadInFlight) return durableLoadInFlight;
+    durableLoadInFlight = (async () => {
+      try {
+        const loaded = await approvalsVersion.load(options.durableAdapter!);
+        if (loaded.changed) mergeApprovalEntries(parseApprovals(loaded.payload));
+      } catch (err) {
+        console.error('UserApprovalStore durable load failed:', err);
+        throw err; // Propagate for 503 response
+      } finally {
+        durableLoadInFlight = null;
+      }
+    })();
+    return durableLoadInFlight;
   };
 
   loadFromDisk();
