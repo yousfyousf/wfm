@@ -325,22 +325,13 @@ async function startServer() {
     } catch {
       return false;
     }
-    const rawHost = (
-      typeof req.headers['x-forwarded-host'] === 'string'
-        ? req.headers['x-forwarded-host']
-        : req.get('host') || ''
-    )
-      .split(',')[0]
-      .trim();
-    const rawProto = (
-      typeof req.headers['x-forwarded-proto'] === 'string'
-        ? req.headers['x-forwarded-proto']
-        : req.protocol
-    )
-      .split(',')[0]
-      .trim();
+    // Trust only the real socket Host header (or the configured APP_URL):
+    // a spoofed x-forwarded-host must never widen CORS, otherwise any
+    // attacker server can reflect itself as an allowed origin.
+    const rawHost = (req.get('host') || '').split(',')[0].trim();
+    const rawProto = req.protocol;
     if (rawHost && (rawHost.endsWith('.run.app') || rawHost.startsWith('localhost'))) {
-      return origin === `${rawProto || 'https'}://${rawHost}`;
+      return origin === `${rawProto}://${rawHost}`;
     }
     return false;
   };
@@ -406,7 +397,8 @@ async function startServer() {
     { prefix: '/api/dashboard/full-backup', limit: '200mb' },
     { prefix: '/api/users/sync', limit: '10mb' },
     { prefix: '/api/composio/sync-reports', limit: '10mb' },
-    { prefix: '/api/flowmeter/extract-reading', limit: '12mb' },
+    { prefix: '/api/flowmeter/extract-reading', limit: '16mb' },
+    { prefix: '/api/meter/extract-number', limit: '16mb' },
     { prefix: '/api/posts', limit: '2mb' },
     { prefix: '/api/profile', limit: '1mb' },
     { prefix: '/api/workspace/restore', limit: '1mb' },
@@ -1173,6 +1165,24 @@ async function startServer() {
     body: Record<string, unknown>;
   }
 
+  // Multi-instance Cloud Run: a cold or scaled-out replica may be missing a
+  // recently-created approval in memory. When the presented session token no
+  // longer matches the local record, kick off a throttled durable refresh so
+  // the NEXT request sees the persisted state. The 15s TTL bounds Neon load
+  // even under a 403 retry storm. Order matters: approvals first (the ban
+  // check needs the fresh identity), then the ban list.
+  let lastApprovalsAuthRefreshAt = 0;
+  const APPROVALS_AUTH_REFRESH_TTL_MS = 15_000;
+  const refreshApprovalsForAuth = (): void => {
+    const now = Date.now();
+    if (now - lastApprovalsAuthRefreshAt < APPROVALS_AUTH_REFRESH_TTL_MS) return;
+    lastApprovalsAuthRefreshAt = now;
+    void userApprovalStore
+      .refreshFromDurable()
+      .then(() => bannedUsersStore.refreshFromDurable())
+      .catch(() => undefined);
+  };
+
   const requireOperatorOrOwnerSession = (
     req: express.Request,
     res: express.Response,
@@ -1253,6 +1263,10 @@ async function startServer() {
       approval.publicId !== claims.sub ||
       (approval.epoch || 0) !== claims.av
     ) {
+      // This replica's memory is stale (or the record was changed on another
+      // instance): refresh durable state so the next request succeeds. The
+      // suspended verdict below is re-checked after the refresh lands.
+      refreshApprovalsForAuth();
       res.status(403).json({
         ok: false,
         code:
@@ -2546,20 +2560,62 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return { errorStatus: 400, errorCode: 'device_id_required', errorMessage: 'معرف الجهاز مطلوب.' };
     }
     await userApprovalStore.refreshFromDurable().catch(() => undefined);
-    const approval = userApprovalStore.getByDeviceId(deviceId);
+    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
+    let approval = userApprovalStore.getByDeviceId(deviceId);
 
-    if (!approval || approval.status === 'pending') {
+    // Auto-approval (no owner step, Youssef 2026-12-18): a pending record can
+    // reach this route from a credential login on a fresh device; approve it
+    // here unless it is banned or its phone already has an approved identity.
+    // Suspended records and duplicate phones keep their hard rejections, and
+    // the deviceSecret proof below still gates every entry — this path never
+    // reopens the ec42d7c/ff3d383 password-bypass hole.
+    if (approval && approval.status === 'pending') {
+      const pendingApproval = approval;
+      const pendingPhoneDigits = normalizeCanonicalPhoneDigits(pendingApproval.operatorPhone || '');
+      const pendingDuplicateIdentity =
+        pendingPhoneDigits &&
+        userApprovalStore.exportRaw().some(
+          (candidate) =>
+            candidate.userKey !== pendingApproval.userKey &&
+            !candidate.rebindOf &&
+            candidate.status === 'approved' &&
+            normalizeCanonicalPhoneDigits(candidate.operatorPhone || '') === pendingPhoneDigits
+        );
+      const pendingBan = bannedUsersStore.isBanned({
+        userKey: pendingApproval.userKey,
+        deviceId: pendingApproval.deviceId,
+        operatorPhone: pendingApproval.operatorPhone,
+      });
+      if (!pendingBan && !pendingDuplicateIdentity) {
+        const autoApproved = userApprovalStore.approveUserResult(pendingApproval.userKey, 'auto-sync', {
+          transfer: true,
+        });
+        if (autoApproved.entry) {
+          try {
+            await userApprovalStore.flushPersistence();
+          } catch (err) {
+            console.error('Auto-approval durable flush failed:', err);
+          }
+          const refreshed = userApprovalStore.getByDeviceId(deviceId);
+          if (refreshed) approval = refreshed;
+        }
+      }
+    }
+
+    if (!approval || approval.status === 'suspended') {
+      return {
+        errorStatus: 403,
+        errorCode: approval ? 'approval_suspended' : 'approval_required',
+        errorMessage: approval
+          ? 'تم إيقاف مزامنة هذا المستخدم من المالك.'
+          : 'سجّل اسمك ورقم هاتفك داخل البرنامج لتفعيل المزامنة لهذا الجهاز.',
+      };
+    }
+    if (approval.status !== 'approved') {
       return {
         errorStatus: 403,
         errorCode: 'approval_required',
         errorMessage: 'سجّل اسمك ورقم هاتفك داخل البرنامج لتفعيل المزامنة لهذا الجهاز.',
-      };
-    }
-    if (approval.status === 'suspended') {
-      return {
-        errorStatus: 403,
-        errorCode: 'approval_suspended',
-        errorMessage: 'تم إيقاف مزامنة هذا المستخدم من المالك.',
       };
     }
     if (!approval.publicId) {
@@ -2799,6 +2855,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         });
         return;
       }
+      // Multi-instance Cloud Run: this replica's in-memory approvals may be
+      // stale (another instance approved this identity minutes ago). Pull
+      // durable state first so a fresh login never 401s on a cold replica.
+      await userApprovalStore.refreshFromDurable().catch(() => undefined);
       const approval = userApprovalStore.verifyCredentials({
         operatorName: body.operatorName ?? body.name,
         operatorPhone: body.operatorPhone ?? body.phone,
@@ -3940,6 +4000,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const operatorPhone = typeof body.operatorPhone === 'string' ? body.operatorPhone.trim() : '';
     const deviceId = sanitizeTextField(body.deviceId, 64) || userKey;
     await bannedUsersStore.refreshFromDurable().catch(() => undefined);
+    // Multi-instance Cloud Run: approval records (device binding, phone
+    // identity, password) live durably; a cold replica must re-hydrate
+    // before judging this device/phone, or a valid registration on
+    // instance A is rejected on instance B.
+    await userApprovalStore.refreshFromDurable().catch(() => undefined);
     const activeBan = bannedUsersStore.isBanned({ userKey, deviceId, operatorPhone });
     if (activeBan) {
       res.status(403).json({
@@ -4353,10 +4418,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.post('/api/workspace/restore', (req, res) => {
+  app.post('/api/workspace/restore', async (req, res) => {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
+      // Multi-instance Cloud Run: the workspace may have been saved on
+      // another replica; re-hydrate durable state before matching.
+      await userWorkspacesStore.refreshFromDurable().catch(() => undefined);
       const body = actor.body;
       const operatorName = sanitizeTextField(body.operatorName, 100) || actor.operatorName;
       const operatorPhone = sanitizePhoneField(body.operatorPhone, 30) || actor.operatorPhone;

@@ -23,7 +23,8 @@ if ($nodeMajor -lt 22) {
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
 Push-Location $root
 try {
-    if (-not $env:VITE_BACKEND_URL) { $env:VITE_BACKEND_URL = "https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app" }
+    # Unified 2026-12-26: same live backend as PRIMARY_CLOUD_BACKEND (client default).
+    if (-not $env:VITE_BACKEND_URL) { $env:VITE_BACKEND_URL = "https://service-99999999999999999-171805764837.asia-southeast1.run.app" }
     if (-not $env:VITE_SHARED_CLOUD_BACKEND) { $env:VITE_SHARED_CLOUD_BACKEND = "https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app" }
     Invoke-Step "1) Installing web app packages..." { npm ci --legacy-peer-deps --no-audit --no-fund }
     Invoke-Step "2) Building web bundle into desktop-electron\dist ..." { npm run build:electron }

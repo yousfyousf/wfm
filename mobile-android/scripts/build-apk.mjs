@@ -17,7 +17,8 @@ const env = {
   ...process.env,
   VITE_BACKEND_URL:
     process.env.VITE_BACKEND_URL ||
-    'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app',
+    // Unified 2026-12-26: live Cloud Run backend (matches PRIMARY_CLOUD_BACKEND).
+    'https://service-99999999999999999-171805764837.asia-southeast1.run.app',
   VITE_SHARED_CLOUD_BACKEND:
     process.env.VITE_SHARED_CLOUD_BACKEND ||
     'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app',

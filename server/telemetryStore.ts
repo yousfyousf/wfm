@@ -1681,7 +1681,12 @@ export function createUserWorkspacesStore(options?: {
       : hasVerifiedIdentity
         ? Array.from(workspaces.values()).filter(
             (w) =>
+              // An unauthenticated (device-keyed) save must never claim,
+              // merge or delete another identity's authenticated workspace
+              // (usr_… public keys) — only an ownerKey-bound save can touch
+              // authenticated workspaces.
               w.userKey !== userKey &&
+              !/^usr_[0-9a-f]{32}$/.test(w.userKey) &&
               normalizeIdentityName(w.operatorName) === normName &&
               normalizeCanonicalPhoneForMatch(w.operatorPhone) === normPhone
           )

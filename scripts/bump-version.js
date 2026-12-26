@@ -16,6 +16,10 @@
 //   - src/utils/operatorProfile.ts CURRENT_APP_VERSION (if declared)
 //   - public/version.json (version, releaseTitle, publishedDate, optional releaseNotes)
 //   - server/githubUpdates.ts fallback currentVersion default
+//   - desktop-electron/package-lock.json "version" + packages[""].version
+//   - mobile-android/package-lock.json "version" + packages[""].version
+//   - python_app/config.py APP_VERSION (if declared)
+//   - python_app/README.md title version (v\d+\.\d+\.\d+)
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,6 +38,10 @@ const publicVersionPath = path.join(rootDir, 'public', 'version.json');
 const serverGithubPath = path.join(rootDir, 'server', 'githubUpdates.ts');
 
 const serverPath = path.join(rootDir, 'server.ts');
+const electronLockPath = path.join(rootDir, 'desktop-electron', 'package-lock.json');
+const androidLockPath = path.join(rootDir, 'mobile-android', 'package-lock.json');
+const pythonConfigPath = path.join(rootDir, 'python_app', 'config.py');
+const pythonReadmePath = path.join(rootDir, 'python_app', 'README.md');
 
 function parseVersion(v) {
   const m = String(v || '1.0.0').trim().match(/^(\d+)\.(\d+)\.(\d+)$/);
@@ -159,6 +167,40 @@ function main() {
     pv.publishedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
     writeJson(publicVersionPath, pv);
     console.log(`[bump-version] UPDATED  ${path.relative(rootDir, publicVersionPath)} -> ${nextVersion}`);
+  }
+
+  // 6) Sync the electron/android package-lock.json version fields, which
+  // otherwise stay pinned to an old release (they were stuck at 2.0.40).
+  for (const lockPath of [electronLockPath, androidLockPath]) {
+    if (fs.existsSync(lockPath)) {
+      const lock = readJson(lockPath);
+      if (lock.version !== nextVersion) {
+        lock.version = nextVersion;
+        if (lock.packages && lock.packages['']) {
+          lock.packages[''].version = nextVersion;
+        }
+        writeJson(lockPath, lock);
+        console.log(`[bump-version] UPDATED  ${path.relative(rootDir, lockPath)} -> ${nextVersion}`);
+      }
+    }
+  }
+
+  // 7) python_app version surface: config.py APP_VERSION + README title.
+  if (fs.existsSync(pythonConfigPath)) {
+    const cfg = fs.readFileSync(pythonConfigPath, 'utf8');
+    const cfgRe = /(APP_VERSION\s*=\s*['\"])(\d+\.\d+\.\d+)(['\"])/;
+    if (cfgRe.test(cfg)) {
+      fs.writeFileSync(pythonConfigPath, cfg.replace(cfgRe, `$1${nextVersion}$3`), 'utf8');
+      console.log(`[bump-version] UPDATED  ${path.relative(rootDir, pythonConfigPath)} -> ${nextVersion}`);
+    }
+  }
+  if (fs.existsSync(pythonReadmePath)) {
+    const readme = fs.readFileSync(pythonReadmePath, 'utf8');
+    const readmeRe = /(v\d+\.\d+\.\d+)/;
+    if (readmeRe.test(readme)) {
+      fs.writeFileSync(pythonReadmePath, readme.replace(readmeRe, `v${nextVersion}`), 'utf8');
+      console.log(`[bump-version] UPDATED  ${path.relative(rootDir, pythonReadmePath)} -> ${nextVersion}`);
+    }
   }
 
   console.log(`[bump-version] DONE -> ${nextVersion}`);

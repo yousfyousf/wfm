@@ -10,6 +10,10 @@ on:
     tags: ["v*"]
     paths-ignore:
       - "**.md"
+  # Dependabot (and any other) PRs get lightweight CI feedback: unit tests,
+  # typecheck, security audit and the two Rust crates — no publish/build.
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       release_channel:
@@ -32,7 +36,9 @@ jobs:
   test-web:
     name: Test & build web app
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 40 min: the full pre-release gate (typecheck + all suites + production
+    # build + real server boot probe) now runs here before any publish.
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -58,6 +64,8 @@ jobs:
           python3 -m unittest discover -s python_app/tests -v
 
       - name: Run cross-platform UI tests (Chrome + Windows + Android)
+        # Full pipeline only; keep Dependabot PRs lightweight.
+        if: github.event_name != 'pull_request'
         run: npm run test:ui
 
       - name: TypeScript check
@@ -67,18 +75,34 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run Rust unit tests
-        run: cargo test --manifest-path rust-core/Cargo.toml --verbose
+        run: |
+          cargo test --manifest-path rust-core/Cargo.toml --verbose
+          # rust-github-updates ships the same release metadata + changelog
+          # helpers the web client polls; run its suite alongside rust-core.
+          cargo test --manifest-path rust-github-updates/Cargo.toml --verbose
 
       - name: Build production web bundle
+        # Full pipeline only; keep Dependabot PRs lightweight.
+        if: github.event_name != 'pull_request'
         run: |
           npm run build
           test -s dist/index.html
+
+      - name: Run full pre-release gate
+        # Single authoritative gate before any publish: typecheck + all test
+        # suites + production build + size guard + real server boot probe
+        # (HTTP /healthz + /api/telemetry/heartbeat). Runs on pushes to main
+        # / tags / manual dispatch; PRs get the lightweight checks above.
+        if: github.event_name != 'pull_request'
+        run: npm run test:release
 
   prepare-release:
     permissions:
       contents: write
     name: Prepare GitHub release
     needs: test-web
+    # Publish releases only on real pushes/dispatches, never on PRs.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -152,6 +176,7 @@ jobs:
   windows-electron:
     permissions:
       contents: write
+    if: github.event_name != 'pull_request'
     name: Windows installer (Electron)
     needs: prepare-release
     runs-on: windows-latest
@@ -173,7 +198,11 @@ jobs:
       - name: Build web bundle for desktop
         shell: bash
         env:
-          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
+          # Unified 2026-12-26 (fix/sync-restore-full-audit): live Cloud Run backend that
+          # PRIMARY_CLOUD_BACKEND (src/utils/telemetrySync.ts) points to. The previous
+          # ais-dev-5xgoswgywaamau2vi3qkdp default now 302s into the ai.studio cookie
+          # wrapper; it remains only as a CORS/fallback candidate.
+          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://service-99999999999999999-171805764837.asia-southeast1.run.app' }}
           VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
         run: |
           npm run build:electron
@@ -235,6 +264,7 @@ jobs:
   windows-pyqt6:
     permissions:
       contents: write
+    if: github.event_name != 'pull_request'
     name: Windows EXE (Python PyQt6)
     needs: prepare-release
     runs-on: windows-latest
@@ -281,6 +311,7 @@ jobs:
   android-apk:
     permissions:
       contents: write
+    if: github.event_name != 'pull_request'
     name: Android APK (Capacitor)
     needs: prepare-release
     runs-on: ubuntu-latest
@@ -326,7 +357,11 @@ jobs:
 
       - name: Build web bundle
         env:
-          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
+          # Unified 2026-12-26 (fix/sync-restore-full-audit): live Cloud Run backend that
+          # PRIMARY_CLOUD_BACKEND (src/utils/telemetrySync.ts) points to. The previous
+          # ais-dev-5xgoswgywaamau2vi3qkdp default now 302s into the ai.studio cookie
+          # wrapper; it remains only as a CORS/fallback candidate.
+          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://service-99999999999999999-171805764837.asia-southeast1.run.app' }}
           VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
         run: |
           npm ci --legacy-peer-deps --no-audit --no-fund

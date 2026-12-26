@@ -19,6 +19,8 @@ import {
   resetBackendClientStateForTests,
   resolveApiEndpoints,
   saveOperatorSessionToken,
+  setDirtyWorkspaceSnapshot,
+  syncUserWorkspaceSnapshot,
 } from './telemetrySync';
 
 test('Electron file:// runtime routes requests through backendRequest IPC bridge without failing on origin:null CORS', async () => {
@@ -547,6 +549,179 @@ test('stale silent session refresh never clears a token saved by a login that co
 
     assert.equal(await refresh, 'op1.fresh-login-token');
     assert.equal(hasCachedOperatorToken(), true);
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+    if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+    else (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+});
+
+// Regression (fix/sync-restore-full-audit, 2026-12-26): a definitive
+// approval_required verdict puts silent refreshes in a 5-minute cooldown that
+// used to also block every manual action ("Sync now", profile save). Two
+// rules now hold: manual actions may break the cooldown (bypassCooldown),
+// while background loops stay blocked; and a successful login save lifts the
+// cooldown entirely.
+test('post-403 cooldown blocks background refreshes but manual bypass and a login save recover', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const prevFetch = globalThis.fetch;
+  const store = new Map<string, string>([
+    ['balaghat_device_id_v2', 'dev-qa-cooldown-1'],
+    [
+      'balaghat_operator_profile_v1',
+      JSON.stringify({ name: 'QA', phone: '0500000011', hasCompletedOnboarding: true }),
+    ],
+  ]);
+  const mockLocalStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  let sessionCalls = 0;
+  let sessionStatus: 200 | 403 = 403;
+  try {
+    resetBackendClientStateForTests();
+    setDirtyWorkspaceSnapshot(false);
+    (globalThis as { localStorage?: unknown }).localStorage = mockLocalStorage;
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'http:', host: '127.0.0.1:3200', hostname: '127.0.0.1', port: '3200' },
+      localStorage: mockLocalStorage,
+      sessionStorage: mockLocalStorage,
+      addEventListener: () => undefined,
+    };
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/operator/session')) {
+        sessionCalls += 1;
+        if (sessionStatus === 200) {
+          return new Response(
+            JSON.stringify({ ok: true, operatorToken: 'op1.cooldown-lifted' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({ ok: false, code: 'approval_required', error: 'بانتظار موافقة المالك' }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    // 1) A definitive verdict sets the 5-minute cooldown.
+    const denied = await ensureOperatorSessionToken({
+      forceRefresh: true,
+      operatorName: 'QA',
+      operatorPhone: '0500000011',
+    });
+    assert.equal(denied, null);
+    assert.equal(sessionCalls, 1);
+
+    // 2) Background refreshes stay blocked: no network call at all.
+    const background = await ensureOperatorSessionToken({
+      forceRefresh: true,
+      operatorName: 'QA',
+      operatorPhone: '0500000011',
+    });
+    assert.equal(background, null);
+    assert.equal(sessionCalls, 1, 'background loop must not break the cooldown');
+
+    // 3) A manual action may bypass the cooldown and re-prove the session.
+    sessionStatus = 200;
+    const manual = await ensureOperatorSessionToken({
+      forceRefresh: true,
+      bypassCooldown: true,
+      operatorName: 'QA',
+      operatorPhone: '0500000011',
+    });
+    assert.equal(manual, 'op1.cooldown-lifted');
+    assert.equal(sessionCalls, 2, 'manual bypass must reach the session endpoint');
+
+    // 4) A login save lifts the cooldown for everyone, including loops.
+    saveOperatorSessionToken({
+      token: 'op1.login-token',
+      deviceId: 'dev-qa-cooldown-1',
+      operatorPhone: '0500000011',
+    });
+    const afterLogin = await ensureOperatorSessionToken({
+      forceRefresh: true,
+      operatorName: 'QA',
+      operatorPhone: '0500000011',
+    });
+    assert.equal(afterLogin, 'op1.cooldown-lifted');
+    assert.equal(sessionCalls, 3, 'post-login refresh must run without bypass');
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+    if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+    else (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+});
+
+// Regression (fix/sync-restore-full-audit, 2026-12-26): with no session token
+// available the snapshot POST used to fire unauthenticated on every poll
+// tick and 401 silently. The client now keeps the snapshot dirty and skips
+// the request, surfacing the real gate reason instead.
+test('syncUserWorkspaceSnapshot without a session skips the snapshot POST and keeps the snapshot dirty', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const prevFetch = globalThis.fetch;
+  const store = new Map<string, string>([
+    ['balaghat_device_id_v2', 'dev-qa-snapshot-1'],
+    [
+      'balaghat_operator_profile_v1',
+      JSON.stringify({ name: 'QA', phone: '0500000011', hasCompletedOnboarding: true }),
+    ],
+  ]);
+  const mockLocalStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  let snapshotPosts = 0;
+  try {
+    resetBackendClientStateForTests();
+    setDirtyWorkspaceSnapshot(false);
+    (globalThis as { localStorage?: unknown }).localStorage = mockLocalStorage;
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'http:', host: '127.0.0.1:3201', hostname: '127.0.0.1', port: '3201' },
+      localStorage: mockLocalStorage,
+      sessionStorage: mockLocalStorage,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => true,
+    };
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/telemetry/snapshot')) {
+        snapshotPosts += 1;
+        return new Response(
+          JSON.stringify({ ok: true }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/operator/session')) {
+        return new Response(
+          JSON.stringify({ ok: false, code: 'approval_required', error: 'بانتظار موافقة المالك' }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    const ok = await syncUserWorkspaceSnapshot({
+      operatorName: 'QA',
+      operatorPhone: '0500000011',
+      reports: [],
+      bypassSessionCooldown: true,
+    });
+    assert.equal(ok, false, 'the snapshot cannot be synced without a session');
+    assert.equal(snapshotPosts, 0, 'no unauthenticated snapshot POST may be fired');
   } finally {
     globalThis.fetch = prevFetch;
     resetBackendClientStateForTests();

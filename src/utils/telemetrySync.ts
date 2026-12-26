@@ -527,6 +527,12 @@ export function saveOperatorSessionToken(params: {
     expiresAt: params.expiresAt,
   };
   setSecureToken(OPERATOR_SESSION_STORAGE_KEY, JSON.stringify(env));
+  // An explicit login/refresh just produced a working session: lift the
+  // silent-refresh cooldown and drop any pending password-gate prompt it
+  // superseded, otherwise the next manual action would wait up to
+  // OPERATOR_SESSION_COOLDOWN_MS even though the session is now valid.
+  operatorSessionCooldownUntil = 0;
+  clearOperatorPasswordGateRequest();
 }
 
 export function clearOperatorSessionToken(): void {
@@ -559,6 +565,13 @@ export async function ensureOperatorSessionToken(opts?: {
   operatorName?: string;
   /** Supplied only by an explicit login; silent refresh uses the valid token. */
   password?: string;
+  /**
+   * Manual user actions only («Sync now», profile refresh, right after a
+   * login): try the session endpoint even while a definitive verdict is in
+   * cooldown. Background polling loops must never set this — the cooldown
+   * exists to keep silent refreshes from hammering /api/operator/session.
+   */
+  bypassCooldown?: boolean;
 }): Promise<string | null> {
   if (typeof window === 'undefined') return null;
   if (!opts?.forceRefresh) {
@@ -568,7 +581,7 @@ export async function ensureOperatorSessionToken(opts?: {
   if (inFlightOperatorTokenPromise && !opts?.forceRefresh) {
     return inFlightOperatorTokenPromise;
   }
-  if (!opts?.password && operatorSessionCoolingDown()) return null;
+  if (!opts?.password && !opts?.bypassCooldown && operatorSessionCoolingDown()) return null;
 
   let run: Promise<string | null> | null = null;
   run = (async () => {
@@ -2032,6 +2045,12 @@ export async function syncUserWorkspaceSnapshot(params: {
   version?: string;
   onPendingDualDeleteIds?: (ids: string[]) => void;
   onImageSyncWarning?: (warning: string) => void;
+  /**
+   * Manual user action only («Sync now», owner-dashboard push, profile
+   * save): attempt the session endpoint even inside a post-403 cooldown.
+   * Background timers never set this.
+   */
+  bypassSessionCooldown?: boolean;
 }): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -2145,7 +2164,20 @@ export async function syncUserWorkspaceSnapshot(params: {
     ...(Array.isArray(params.notes) ? { notes: params.notes.slice(0, 100) } : {}),
   };
 
-  await ensureOperatorSessionToken({ operatorName, operatorPhone }).catch(() => null);
+  const maybeToken = await ensureOperatorSessionToken({
+    operatorName,
+    operatorPhone,
+    ...(params.bypassSessionCooldown ? { bypassCooldown: true } : {}),
+  }).catch(() => null);
+  if (!maybeToken && !hasCachedOperatorToken()) {
+    // No session is available (approval_required / password_required /
+    // device_secret gate). Do NOT fire the snapshot request without an
+    // X-Operator-Token: the server would answer 401 on every poll tick.
+    // Keep the snapshot dirty and let the UI surface the real gate reason
+    // (emitted by the session attempt) instead of a silent 401 loop.
+    setDirtyWorkspaceSnapshot(true);
+    return false;
+  }
   const outcome = await postJsonToBackendEndpoints<{
     ok?: boolean;
     pendingDualDeleteIds?: string[];

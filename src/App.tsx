@@ -4077,6 +4077,9 @@ export default function App() {
               templateReports: collectTemplateReportsMap(),
               notes: loadLocalNotes(),
               onPendingDualDeleteIds: handlePendingDualDeletes,
+              // Manual «Sync now» / reconnect action: allowed to break the
+              // post-403 session cooldown and re-prove the session.
+              bypassSessionCooldown: true,
             });
             if (!ok) {
               const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
@@ -5674,6 +5677,8 @@ export default function App() {
             templateReports: collectTemplateReportsMap(),
             notes: loadLocalNotes(),
             onPendingDualDeleteIds: handlePendingDualDeletes,
+            // Manual owner-dashboard push: may break the session cooldown.
+            bypassSessionCooldown: true,
           });
         }}
         onPullUserWorkspace={(workspace, mode) => {
@@ -6942,6 +6947,9 @@ export default function App() {
                     forceRefresh: true,
                     operatorPhone: nextProfile.phone,
                     operatorName: nextProfile.name,
+                    // Manual profile update/save: allowed to break the
+                    // post-403 session cooldown (user just acted).
+                    bypassCooldown: true,
                   });
                 }}
                 onWorkspaceRestored={handleWorkspaceRestored}
@@ -7772,6 +7780,9 @@ export default function App() {
             forceRefresh: true,
             operatorPhone: nextProfile.phone,
             operatorName: nextProfile.name,
+            // Manual profile update/save: allowed to break the
+            // post-403 session cooldown (user just acted).
+            bypassCooldown: true,
           });
           const cleanName = nextProfile.name.trim();
           const cleanPhone = nextProfile.phone.trim();
