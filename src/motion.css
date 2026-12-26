@@ -145,6 +145,8 @@
   gap: 0.5rem;
   margin-bottom: 1rem;
   flex-wrap: wrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .ai-hq-tabs button {
@@ -155,6 +157,8 @@
   color: var(--foreground, #fff);
   cursor: pointer;
   transition: all var(--motion-duration-fast) var(--motion-easing);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ai-hq-tabs button.active {
@@ -171,6 +175,8 @@
   gap: 0.5rem;
   flex-wrap: wrap;
   margin-bottom: 1rem;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .agent-card {
