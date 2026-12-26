@@ -474,7 +474,7 @@ jobs:
         run: |
           gcloud run deploy wfm \
             --image gcr.io/${{ secrets.GCP_PROJECT_ID }}/wfm:${{ github.sha }} \
-            --region asia-southeast1 \
+            --region europe-west2 \
             --platform managed \
             --allow-unauthenticated
       - name: Verify deployment
