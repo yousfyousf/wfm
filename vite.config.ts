@@ -40,6 +40,9 @@ export default defineConfig(({mode}) => {
             if (id.includes('node_modules/@google/genai')) {
               return 'genai-vendor';
             }
+            if (id.includes('/src/utils/userFacingError')) {
+              return 'user-messages';
+            }
           },
         },
       },
