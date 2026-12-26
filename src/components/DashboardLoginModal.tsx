@@ -82,7 +82,7 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
 
   const failStaffPermissionCheck = async (token: string | null | undefined) => {
     const access = token ? await loadDashboardPermissions(token) : null;
-    if (access?.ok && !access.isOwner && access.permissions.length > 0) return false;
+    if (access?.ok && (access.isOwner || access.permissions.length > 0)) return false;
     await logoutDashboardServerSession(token);
     setErrorMsg(isEn
       ? 'This account has no assigned Dashboard permissions.'
