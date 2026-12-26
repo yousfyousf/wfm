@@ -236,12 +236,16 @@ test('all package/public manifests share one version and Capacitor routes update
   const readVersion = (rel: string) =>
     JSON.parse(fs.readFileSync(path.join(process.cwd(), rel), 'utf-8')).version;
   const expectedVersion = readVersion('package.json');
+  console.log('CURRENT_APP_VERSION:', CURRENT_APP_VERSION);
+  console.log('expectedVersion:', expectedVersion);
 
   assert.equal(CURRENT_APP_VERSION, expectedVersion);
   assert.equal(readVersion('desktop-electron/package.json'), expectedVersion);
   assert.equal(readVersion('mobile-android/package.json'), expectedVersion);
   assert.equal(readVersion('public/version.json'), expectedVersion);
   const packageLock = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package-lock.json'), 'utf-8'));
+  console.log('desktop-electron version:', JSON.parse(fs.readFileSync(path.join(process.cwd(), 'desktop-electron/package.json'), 'utf-8')).version);
+  console.log('process.cwd():', process.cwd());
   assert.equal(packageLock.version, expectedVersion);
   assert.equal(packageLock.packages[''].version, expectedVersion);
 
