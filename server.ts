@@ -183,7 +183,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.99';
+const APP_VERSION = '2.1.0';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -1256,8 +1256,18 @@ async function startServer() {
     // Approval is enforced server-side on every operator route: the token
     // must still match an approved record, its public identity and epoch.
     // Refresh durable state before checking approval (multi-instance Cloud Run)
-    await userApprovalStore.refreshFromDurable().catch(() => undefined);
-    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
+    try {
+      await userApprovalStore.refreshFromDurable();
+      await bannedUsersStore.refreshFromDurable();
+    } catch (err) {
+      console.error('Durable refresh failed in requireOperatorOrOwnerSession:', err);
+      res.status(503).json({
+        ok: false,
+        code: 'durable_unavailable',
+        error: 'تعذر الوصول إلى قاعدة البيانات الدائمة. حاول لاحقاً.',
+      });
+      return null;
+    }
 
     const approval = userApprovalStore.getByDeviceId(claims.dev);
     if (

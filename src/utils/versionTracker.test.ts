@@ -25,9 +25,9 @@ import {
 
 test('getCurrentVersion returns current tracked Version 2 (2.0.0x)', () => {
   const ver = getCurrentVersion();
-  assert.match(ver, /^2\.0\.\d+$/);
+  assert.match(ver, /^2\.1\.\d+$/);
   assert.equal(ver, CURRENT_APP_VERSION);
-  assert.ok(CURRENT_APP_VERSION.startsWith('2.0.'));
+  assert.ok(CURRENT_APP_VERSION.startsWith('2.1.'));
   assert.equal(buildCount, 2);
 });
 
